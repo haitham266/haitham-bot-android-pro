@@ -252,9 +252,13 @@ async def test_binance_bars_are_closed_and_region_block_is_explained():
     f = BinanceFeed(httpx.AsyncClient(transport=httpx.MockTransport(srv)))
     b = await f.bars("BTCUSDT", "H1", 2500)
     assert len(b) == 2500 and b.t[-1] + 3600 <= time.time() and set(b.t[1:] - b.t[:-1]) == {3600}
-    with pytest.raises(BrokerError) as e:
-        await f.bars("XAUUSDT", "H1", 10)
-    assert "PAXGUSDT" in e.value.ar
+    assert len(await f.bars("XAUUSD", "H1", 10)) == 10 and f._source("XAUUSD") == ("PAXGUSDT", False)    # region block: fall back
+    with pytest.raises(BrokerError):
+        await f.bars("XAGUSD", "H1", 10)
+    f._symbols = ["BTCUSD", "BTCUSDT"]
+    f.spreads["BTCUSD"] = 20
+    f._on_tick("BTCUSDT", 50000, 50000.02)
+    assert f.tick("BTCUSD").spread == pytest.approx(20) and f.tick("BTCUSDT").spread == pytest.approx(.02)
 
 
 @pytest.mark.asyncio

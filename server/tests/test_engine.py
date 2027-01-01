@@ -17,7 +17,7 @@ SYM = "XAUUSD"
 
 def make(db, tmp_path, **risk):
     feed = FakeFeed({SYM: random_bars(1500, start=2000)})
-    db.set("settings", config.merge(config.load({}), {"timeframe": "H1", "symbols": {"binance": [SYM]}, "risk": {"news_filter": False, **risk}}))
+    db.set("settings", config.merge(config.load({}), {"style": "candles", "timeframe": "H1", "symbols": {"binance": [SYM]}, "risk": {"news_filter": False, **risk}}))
     e = Engine(db, Vault(db, tmp_path), feed)
     e.paper.balance = 10000
     return e, feed
@@ -146,7 +146,7 @@ async def test_missing_stop_is_restored_and_external_close_recorded(db, tmp_path
 
 @pytest.mark.asyncio
 async def test_daily_loss_limit_closes_and_halts(db, tmp_path):
-    e, feed = make(db, tmp_path, max_daily_loss_pct=.5, max_total_risk_pct=6, risk_pct=3, max_leverage=50)
+    e, feed = make(db, tmp_path, max_daily_loss_pct=.5, max_total_risk_pct=6, risk_pct=3, max_leverage=50, max_lot=100)
     feed.quote(SYM, 2000)
     await e._limits()
     assert (await go(e, e.paper, sig(2000, dist=20)))["ok"]

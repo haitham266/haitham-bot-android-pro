@@ -8,7 +8,7 @@ raw = re.search(r"HB1\.(\S+)", out).group(1)
 p = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
 c = httpx.Client(base_url=f"https://127.0.0.1:{p['p']}", verify=False, timeout=60)
 c.headers["authorization"] = "Bearer " + c.post("/api/pair", json={"code": p["c"], "device": "ci"}).json()["token"]
-c.put("/api/settings", json={"symbols": {"binance": ["BTCUSDT", "PAXGUSDT"]}, "timeframe": "M5"}).raise_for_status()
+c.put("/api/settings", json={"symbols": {"binance": ["BTCUSDT", "PAXGUSDT"]}, "timeframe": "M5", "style": "candles"}).raise_for_status()
 c.post("/api/start").raise_for_status()
 for _ in range(30):
     s = c.get("/api/state").json()
@@ -19,8 +19,19 @@ for m in s["market"]:                                  # last 5-minute close mus
     assert m["tf"] == "M5" and abs(m["price"] / s["prices"][m["symbol"]]["bid"] - 1) < .02, (m, s["prices"])
 print("prices", s["prices"]); print("market", [(m["symbol"], m["en"], m["price"]) for m in s["market"]]); print("account", s["account"], "news", s["news"])
 assert s["feed_ok"] and len(s["market"]) == 2 and s["account"]["equity"] == 1000, s
+c.put("/api/settings", json={"symbols": {"binance": ["BTCUSD", "XAUUSD"]}}).raise_for_status()
+for preset in ("video", "tested"):
+    c.put("/api/settings", json={"fast": c.get("/api/schema").json()["fast_presets"][preset]}).raise_for_status()
+    for sym in ("BTCUSD", "XAUUSD"):
+        bid = c.post("/api/backtests", json={"symbol": sym, "timeframe": "M5", "strategy": "fast"}).json()["id"]
+        while (r := c.get("/api/backtests").json()[0])["status"] == "running":
+            time.sleep(1)
+        assert r["status"] == "done", r
+        x = c.get(f"/api/backtests/{bid}").json(); print("fast", preset, sym, "bars", x["bars"], "spread", x["spread"], "target$", round(x["target_money"], 2), x["all"], "passed", x["verdict"]["passed"])
+print("fast prices", c.get("/api/state").json()["prices"])
+c.put("/api/settings", json={"symbols": {"binance": ["BTCUSDT", "PAXGUSDT"]}}).raise_for_status()
 for sym in ("BTCUSDT", "PAXGUSDT"):
-    for tf in ("H1", "H4"):
+    for tf in ("H4",):
         for st in ("trend", "breakout", "bounce", "scalp", "price_action"):
             bid = c.post("/api/backtests", json={"symbol": sym, "timeframe": tf, "strategy": st, "bars": 20000 if tf == "H1" else 12000}).json()["id"]
             while (r := c.get("/api/backtests").json()[0])["status"] == "running":

@@ -48,12 +48,19 @@ class ScreensTest {
         rule.onRoot().captureRoboImage("build/screens/$name.png")
     }
 
+    private val candleUi get() = ui.copy(
+        state = JSONObject(fx.obj("state").toString()).put("style", "candles"), settings = JSONObject(fx.obj("settings").toString()).put("style", "candles"))
+
+    @Test fun fastHome() = shot("20_fast_home") { HomeScreen(ui.copy(local = true), {}, candles(fx.optJSONArray("candles"))) }
+    @Test fun style() = shot("21_style") { SettingsScreen(ui, "style") }
+    @Test fun engine() = shot("22_engine") { SettingsScreen(ui.copy(local = true), "engine") }
+    @Test fun fastReport() = shot("23_fast_report") { LabScreen(ui, fx.obj("fast_report")) }
     @Test fun pair() = shot("01_pair") { PairScreen(Ui(ready = true)) }
     @Test fun home() { shot("02_home") { HomeScreen(ui, {}, candles(fx.optJSONArray("candles"))) }; rule.onNodeWithText("STOP").assertIsDisplayed() }
     @Test fun homeEnglish() = shot("03_home_en", false) { HomeScreen(ui, {}, candles(fx.optJSONArray("candles"))) }
     @Test fun trades() = shot("04_trades") { TradesScreen(ui, fx.arr("trades")) }
     @Test fun signals() = shot("05_signals") { SignalsScreen(ui, fx.arr("signals")) }
-    @Test fun lab() = shot("06_lab") { LabScreen(ui) }
+    @Test fun lab() = shot("06_lab") { LabScreen(candleUi) }
     @Test fun report() = shot("07_report") { LabScreen(ui, fx.obj("report")) }
     @Test fun settings() = shot("08_settings") { Main(ui, 4) }
     @Test fun broker() = shot("09_broker") { SettingsScreen(ui, "broker") }

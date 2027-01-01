@@ -29,6 +29,8 @@ data class Ui(
     val message: Pair<Boolean, String>? = null,      // (isError, text)
     val arabic: Boolean = true,
     val busy: Boolean = false,
+    val local: Boolean = false,                      // the engine runs on this phone
+    val engineError: String? = null,
     val revision: Int = 0,                           // bumped when lists should be reloaded
 )
 
@@ -53,7 +55,7 @@ object Hub {
         vault = Vault(app)
         server = vault.load()
         api = server?.let { Api(it.url, it.fingerprint, it.token) }
-        ui.update { it.copy(ready = true, paired = server != null, arabic = vault.arabic) }
+        ui.update { it.copy(ready = true, paired = server != null || vault.local, local = vault.local, arabic = vault.arabic) }
     }
 
     val ar get() = ui.value.arabic
@@ -62,6 +64,25 @@ object Hub {
     fun setArabic(v: Boolean) { vault.arabic = v; ui.update { it.copy(arabic = v) } }
     fun say(text: String, error: Boolean = false) = ui.update { it.copy(message = error to text) }
     fun clearMessage() = ui.update { it.copy(message = null) }
+
+    // ---- engine on this phone --------------------------------------------------------------------
+    fun startLocal() {
+        vault.local = true
+        ui.update { it.copy(paired = true, local = true, engineError = null, message = null) }
+        AlertService.start(app)
+    }
+
+    /** Called by the service once the engine inside the app is listening. */
+    fun attach(s: Server) {
+        loop?.cancel(); loop = null
+        socket?.cancel(); socket = null
+        server = s
+        api = Api(s.url, s.fingerprint, s.token)
+        ui.update { it.copy(engineError = null, link = Link.CONNECTING) }
+        if (holders.isNotEmpty()) hold(holders.first())
+    }
+
+    fun engineFailed(why: String) = ui.update { it.copy(engineError = why, link = Link.OFF) }
 
     // ---- connection ------------------------------------------------------------------------------
     /** The link stays open while a screen or the alert service needs it. */
@@ -92,10 +113,10 @@ object Hub {
                 socket = a.http.newWebSocket(a.request("/ws").build(), listener)
                 delay(8000)
             } catch (e: ApiError) {
-                if (e.status == 401) { forget(); say(t("أُلغي ربط هذا الجهاز. اربطه من جديد", "This phone was unpaired. Pair it again"), true); return }
+                if (e.status == 401 && !ui.value.local) { forget(); say(t("أُلغي ربط هذا الجهاز. اربطه من جديد", "This phone was unpaired. Pair it again"), true); return }
             }
             if (ui.value.link != Link.ON) {
-                if (!saidLost && System.currentTimeMillis() - lostAt > 180_000) {
+                if (!ui.value.local && !saidLost && System.currentTimeMillis() - lostAt > 180_000) {
                     saidLost = true
                     if (notifyOn("connection")) Alerts.show(app, 1, t("انقطع الاتصال بالسيرفر", "Server unreachable"), t("تحقق من السيرفر أو من إنترنت الجوال", "Check the server or the phone's internet"), true)
                 }
@@ -215,6 +236,7 @@ object Hub {
     fun forget() {
         loop?.cancel(); loop = null
         socket?.cancel(); socket = null
+        if (vault.local) { vault.local = false; LocalEngine.stop() }
         vault.clear(); server = null; api = null
         ui.update { Ui(ready = true, arabic = it.arabic) }
         AlertService.stop(app)

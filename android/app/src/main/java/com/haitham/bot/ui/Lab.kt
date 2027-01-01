@@ -39,7 +39,7 @@ import org.json.JSONObject
 @Composable
 fun LabScreen(ui: Ui, preset: JSONObject? = null) {
     var report by remember { mutableStateOf(preset) }
-    report?.let { Report(ui, it) { report = null }; return }
+    report?.let { if (it.str("kind") == "fast") FastReport(ui, it) { report = null } else Report(ui, it) { report = null }; return }
     val schema = ui.schema!!
     val hasBroker = ui.state!!.obj("broker").str("state") == "connected"
     var src by rememberSaveable { mutableStateOf(if (ui.symbolsKey() == "broker") "broker" else "binance") }
@@ -47,7 +47,7 @@ fun LabScreen(ui: Ui, preset: JSONObject? = null) {
     var sym by rememberSaveable { mutableStateOf("") }
     if (sym !in syms) sym = syms.firstOrNull() ?: ""
     var tf by rememberSaveable { mutableStateOf(ui.settings.str("timeframe")) }
-    var strat by rememberSaveable { mutableStateOf("trend") }
+    var strat by rememberSaveable { mutableStateOf(if (ui.settings.str("style") == "fast") "fast" else "trend") }
     var rows by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var tips by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     val running = rows.any { it.str("status") == "running" }
@@ -67,9 +67,10 @@ fun LabScreen(ui: Ui, preset: JSONObject? = null) {
             if (hasBroker) Chips(listOf("broker", "binance"), { it == src }, { if (it == "broker") t("أسعار وسيطك", "Your broker") else "Binance" }) { src = it }
             Chips(syms, { it == sym }, { it }) { sym = it }
             val names = schema.obj("strategies")
-            Chips(names.keys().asSequence().toList(), { it == strat }, { names.obj(it).loc() }) { strat = it }
-            Note(names.obj(strat).loc("desc_"))
-            Chips(schema.optJSONArray("timeframes").strings(), { it == tf }, { it }) { tf = it }
+            Chips(listOf("fast") + names.keys().asSequence().toList(), { it == strat }, { ui.strategy(it) }) { strat = it }
+            if (strat == "fast") Note(t("يختبر إعداداتك الحالية (اللوت والهدف والوقف) على آخر 3 أيام من أسعار حقيقية كل ثانية.", "Tests your current lot, target and stop on the last 3 days of real one-second prices."))
+            else Note(names.obj(strat).loc("desc_"))
+            if (strat != "fast") Chips(schema.optJSONArray("timeframes").strings(), { it == tf }, { it }) { tf = it }
             if (running) { LinearProgressIndicator(Modifier.fillMaxWidth(), C.gold, C.raised); Note(t("الاختبار يعمل على السيرفر", "Testing on the server")) }
             Big(t("ابدأ الاختبار", "Run test"), Modifier.fillMaxWidth(), enabled = !running && !ui.busy && sym.isNotBlank()) {
                 Hub.act("POST", "/api/backtests", json("symbol" to sym, "timeframe" to tf, "strategy" to strat, "source" to src))
@@ -112,6 +113,41 @@ fun LabScreen(ui: Ui, preset: JSONObject? = null) {
                     if (done) if (r.optInt("passed") == 1) Tag(t("اجتاز", "Passed"), C.up) else Tag(t("لم يجتز", "Failed"), C.down)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FastReport(ui: Ui, r: JSONObject, back: () -> Unit) {
+    BackHandler(onBack = back)
+    val ok = r.obj("verdict").optBoolean("passed"); val all = r.obj("all")
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(14.dp)) {
+        Big(t("رجوع", "Back"), color = C.raised, onClick = back)
+        Title("${ui.strategy("fast")} · ${r.str("symbol")}", "${time(r.num("from"))} — ${time(r.num("to"))}")
+        Panel {
+            Text(if (ok) t("اجتاز الاختبار", "Passed the test") else t("لم يجتز الاختبار", "Did not pass"), style = MaterialTheme.typography.headlineSmall, color = if (ok) C.up else C.down)
+            Text(money(all.num("net"), "USD", true), style = MaterialTheme.typography.displaySmall, color = tone(all.num("net")))
+            Note(t("صافي النتيجة بعد السبريد، بلوت ", "Net result after the spread, with lot ") + plain(r.num("lot")))
+            Note(if (ok) t("يستحق التجربة على الحساب التجريبي. هذا ليس وعدًا بالربح.", "Worth trying on paper. This is not a promise of profit.") else t("لا تستخدم هذه الإعدادات بمال حقيقي.", "Do not use these settings with real money."))
+            r.obj("verdict").arr("checks").forEach { c ->
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    Dot(if (c.optBoolean("ok")) C.up else C.down); Text(c.loc(), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = C.text)
+                    Text(ltr(if (c.isNull("value")) "—" else c.optString("value")), style = MaterialTheme.typography.labelLarge, color = C.dim)
+                }
+            }
+        }
+        Panel {
+            val eq = r.optJSONArray("equity") ?: JSONArray()
+            Title(t("مسار الربح والخسارة", "Profit and loss over time")); LineChart((0 until eq.length()).map { eq.optDouble(it) }, base = 0.0)
+        }
+        Panel {
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                Stat(t("الصفقات", "Trades"), plain(all.num("trades"))); Stat(t("نسبة النجاح", "Win rate"), pct(all.num("win_rate"))); Stat(t("عامل الربح", "Profit factor"), plain(all.num("profit_factor")))
+            }
+            Pair2(t("أقصى تراجع", "Largest drop"), money(all.num("max_drawdown"), "USD"))
+            Pair2(t("السبريد المحتسب", "Spread charged"), plain(r.num("spread")))
+            Pair2(t("هدف الصفقة", "Target per trade"), money(r.num("target_money"), "USD")); Pair2(t("وقف الصفقة", "Stop per trade"), money(r.num("stop_money"), "USD"))
+            if (r.optBoolean("token")) Note(t("تاريخ الذهب بالثواني مأخوذ من عملة PAXG المرتبطة بالذهب، فالنتيجة تقريبية.", "One-second gold history comes from the gold-backed PAXG token, so the result is approximate."))
         }
     }
 }

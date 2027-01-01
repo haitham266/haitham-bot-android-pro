@@ -36,6 +36,7 @@ import org.json.JSONObject
 fun exitName(r: String) = when (r) {
     "sl" -> t("وقف الخسارة", "Stop loss"); "tp" -> t("تحقق الهدف", "Target hit"); "trail" -> t("وقف متحرك", "Trailing stop")
     "manual" -> t("إغلاق يدوي", "Closed by you"); "limit" -> t("حد الخسارة", "Loss limit"); "emergency" -> t("زر الطوارئ", "Emergency stop")
+    "time" -> t("انتهى وقتها", "Time limit"); "session" -> t("نهاية الجلسة", "Session end")
     "day_end" -> t("نهاية اليوم", "End of day"); "stop_out" -> t("نقص الهامش", "Margin stop-out"); "no_stop" -> t("تعذر وضع الوقف", "No stop possible")
     "partial" -> t("إغلاق جزئي", "Partial"); "end" -> t("نهاية البيانات", "End of data"); else -> t("أغلقها الوسيط", "Closed at broker")
 }
@@ -117,7 +118,8 @@ fun SignalsScreen(ui: Ui, preset: List<JSONObject>? = null) {
     LaunchedEffect(ui.revision, ui.state?.optInt("pending")) { if (preset == null) runCatching { rows = (Hub.get("/api/signals?limit=80") as JSONArray).objects() } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Title(t("الإشارات", "Signals"), t("قوة الإشارة عدد الشروط المتحققة، وليست احتمال ربح.", "Strength counts the conditions met. It is not a chance of profit.")) }
-        if (rows.isEmpty()) item { Panel { Note(t("لا توجد إشارات بعد. يفحص البوت السوق عند إغلاق كل شمعة أثناء التشغيل.", "No signals yet. While running, the bot checks the market at every candle close.")) } }
+        if (rows.isEmpty() && ui.state?.str("style") == "fast") item { Panel { Note(t("الأسلوب السريع يفتح الصفقات مباشرة. تجدها مع أسبابها في شاشة الصفقات.", "Fast style trades directly. See Trades for each trade and its reason.")) } }
+        else if (rows.isEmpty()) item { Panel { Note(t("لا توجد إشارات بعد. يفحص البوت السوق عند إغلاق كل شمعة أثناء التشغيل.", "No signals yet. While running, the bot checks the market at every candle close.")) } }
         items(rows, { it.optLong("id") }) { x ->
             Panel {
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {

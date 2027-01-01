@@ -53,7 +53,7 @@ import org.json.JSONObject
 fun modeName(m: String) = when (m) { "paper" -> t("تجريبي", "Paper"); "semi" -> t("شبه آلي", "Semi-auto"); else -> t("آلي كامل", "Full auto") }
 fun sideName(s: String) = if (s == "buy") t("شراء", "Buy") else t("بيع", "Sell")
 fun sideColor(s: String) = if (s == "buy") C.up else C.down
-fun Ui.strategy(id: String): String = schema?.obj("strategies")?.obj(id)?.loc()?.ifBlank { id } ?: id
+fun Ui.strategy(id: String): String = if (id == "fast") t("سكالبينج سريع", "Fast scalping") else schema?.obj("strategies")?.obj(id)?.loc()?.ifBlank { id } ?: id
 fun Ui.symbolsKey(): String = if (state?.str("mode") != "paper" || settings?.str("paper_feed") == "broker") "broker" else "binance"
 fun Ui.symbols(): List<String> = settings?.obj("symbols")?.optJSONArray(symbolsKey()).strings()
 
@@ -65,7 +65,7 @@ fun HomeScreen(ui: Ui, go: (Int) -> Unit, preset: List<Candle>? = null) {
     val stats = s.obj("stats")
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(14.dp)) {
         Header(ui, s)
-        if (ui.link != Link.ON) Banner(t("انقطع الاتصال بالسيرفر، والبوت يواصل عمله هناك. الأرقام قد تكون قديمة.", "Lost the server link. The bot keeps working there; these numbers may be old."), C.down)
+        if (ui.link != Link.ON) Banner(if (ui.local) t("المحرك يعيد التشغيل الآن.", "The engine is restarting.") else t("انقطع الاتصال بالسيرفر، والبوت يواصل عمله هناك. الأرقام قد تكون قديمة.", "Lost the server link. The bot keeps working there; these numbers may be old."), C.down)
         s.optJSONObject("halt")?.let { h ->
             if (h.str("code") == "emergency") Banner(h.loc(), C.down, t("إلغاء الطوارئ", "Reset")) { Hub.act("POST", "/api/emergency/reset") } else Banner(h.loc(), C.gold)
         }
@@ -82,8 +82,9 @@ fun HomeScreen(ui: Ui, go: (Int) -> Unit, preset: List<Candle>? = null) {
             if (acc == null) Note(t("بانتظار أول سعر من السوق", "Waiting for the first market price"))
         }
 
-        ChartPanel(ui, s, preset)
         StartStop(ui, s)
+        if (s.str("style") == "fast") FastPanel(ui, s)
+        ChartPanel(ui, s, preset)
 
         Panel {
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
@@ -115,7 +116,7 @@ private fun Header(ui: Ui, s: JSONObject) = Row(Modifier.fillMaxWidth(), Arrange
     Column(Modifier.weight(1f)) {
         Text(t("بوت هيثم", "Haitham Bot"), style = MaterialTheme.typography.titleLarge, color = C.goldSoft)
         Row(Modifier, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-            Dot(if (ui.link == Link.ON) C.up else C.down); Text(t("السيرفر", "Server"), style = MaterialTheme.typography.bodySmall, color = C.dim)
+            Dot(if (ui.link == Link.ON) C.up else C.down); Text(if (ui.local) t("المحرك", "Engine") else t("السيرفر", "Server"), style = MaterialTheme.typography.bodySmall, color = C.dim)
             Spacer(Modifier.size(6.dp))
             val b = s.obj("broker").str("state")
             val (col, name) = when {
@@ -186,7 +187,8 @@ private fun StartStop(ui: Ui, s: JSONObject) {
         }
         val n = ui.symbols().size
         Note(
-            if (on) t("البوت يعمل · عدد الأصول $n · الإطار ", "Running: watching $n instruments on ") + ltr(s.str("timeframe"))
+            if (on && s.str("style") == "fast") t("البوت يعمل · سكالبينج سريع · لوت ", "Running · fast scalping · lot ") + plain(ui.settings?.obj("fast")?.num("lot"))
+            else if (on) t("البوت يعمل · عدد الأصول $n · الإطار ", "Running: watching $n instruments on ") + ltr(s.str("timeframe"))
             else t("البوت متوقف ولن يفتح صفقات جديدة", "Stopped: no new trades will open"),
         )
     }
@@ -199,8 +201,20 @@ private fun StartStop(ui: Ui, s: JSONObject) {
 }
 
 @Composable
+private fun FastPanel(ui: Ui, s: JSONObject) = Panel {
+    val run = s.optJSONObject("session")
+    val f = ui.settings!!.obj("fast")
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+        Stat(t("نتيجة الجلسة", "Session"), money(run?.num("pnl"), sign = true), tone(run?.num("pnl")))
+        Stat(t("أقصى خسارة", "Max loss"), money(f.num("session_loss")))
+        Stat(t("هدف الجلسة", "Target"), f.num("session_target").let { if (it == null || it == 0.0) "—" else money(it) })
+    }
+    s.arr("fast").forEach { Pair2(it.str("symbol"), it.loc(), if (it.has("wait")) C.gold else C.text) }
+}
+
+@Composable
 private fun MarketPanel(s: JSONObject) {
-    val rows = s.arr("market")
+    val rows = if (s.str("style") == "fast") emptyList() else s.arr("market")
     val next = s.obj("news").arr("next")
     if (rows.isEmpty() && next.isEmpty()) return
     Panel {
