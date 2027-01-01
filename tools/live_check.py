@@ -15,6 +15,8 @@ for _ in range(30):
     if s["feed_ok"] and len(s["market"]) == 2:
         break
     time.sleep(2)
+for m in s["market"]:                                  # last 5-minute close must agree with the live quote
+    assert m["tf"] == "M5" and abs(m["price"] / s["prices"][m["symbol"]]["bid"] - 1) < .02, (m, s["prices"])
 print("prices", s["prices"]); print("market", [(m["symbol"], m["en"], m["price"]) for m in s["market"]]); print("account", s["account"], "news", s["news"])
 assert s["feed_ok"] and len(s["market"]) == 2 and s["account"]["equity"] == 1000, s
 for sym in ("BTCUSDT", "PAXGUSDT"):
@@ -26,5 +28,11 @@ for sym in ("BTCUSDT", "PAXGUSDT"):
             assert r["status"] == "done", r
             x = c.get(f"/api/backtests/{bid}").json(); o, w = x["out_of_sample"], x["walk_forward"]
             print(f"{sym} {tf} {st:12} bars={x['bars']} oos_trades={o['trades']} pf={o['profit_factor']} ret={o['return_pct']}% dd={o['max_drawdown_pct']}% wf={w['expectancy_r']}R luck={x['luck']} passed={x['verdict']['passed']}")
+for t in c.get("/api/state").json()["open"]:
+    print("open", t["symbol"], t["side"], t["entry"], "sl", t["sl"], "tp", t["tp"], "floating", t["profit"], "close ->", c.post(f"/api/trades/{t['id']}/close").json())
+for t in c.get("/api/trades").json():
+    print("closed", t["symbol"], t["exit"], t["pnl"], t["r"], t["exit_reason"])
+subprocess.run(["docker", "restart", "haitham-bot"], check=True); time.sleep(12)
+s = c.get("/api/state").json(); print("after restart running =", s["running"], "account", s["account"]); assert s["running"]
 print(subprocess.run(["docker", "stats", "--no-stream", "--format", "RAM {{.MemUsage}}", "haitham-bot"], capture_output=True, text=True).stdout)
 print("events", [e["en"] for e in c.get("/api/events").json()][:12])

@@ -115,8 +115,8 @@ def test_settings_limits():
         config.merge(S, {"risk": {"martingale": True}})
     with pytest.raises(config.SettingsError):
         config.merge(S, {"mode": "auto"})
-    new = config.merge(S, {"strategies": {"trend": {"params": {"sl_atr": 99}}}, "timeframe": "H4"})
-    assert new["strategies"]["trend"]["params"]["sl_atr"] == 6 and S["timeframe"] == "H1"
+    new = config.merge(S, {"strategies": {"trend": {"params": {"sl_atr": 99}}}, "timeframe": "M15"})
+    assert new["strategies"]["trend"]["params"]["sl_atr"] == 6 and S["timeframe"] == "H4"
 
 
 def test_signal_has_reasons_in_both_languages():

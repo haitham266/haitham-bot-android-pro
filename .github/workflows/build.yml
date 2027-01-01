@@ -23,6 +23,7 @@ jobs:
           for i in $(seq 30); do [ "$(docker inspect -f '{{.State.Health.Status}}' haitham-bot)" = healthy ] && break; sleep 3; done
           docker inspect -f '{{.State.Health.Status}}' haitham-bot | grep healthy
       - name: Live prices, paper account and backtest against the running container
+        shell: bash            # enables pipefail, so a failed check cannot be hidden by tee
         run: python tools/live_check.py | tee live-check.txt
       - if: always()
         run: docker logs haitham-bot 2>&1 | tail -40
@@ -55,6 +56,18 @@ jobs:
           path: |
             android/app/build/screens
             android/app/build/reports
+  previews:
+    if: github.ref == 'refs/heads/build-v1'
+    needs: android
+    runs-on: ubuntu-latest
+    permissions: {contents: write}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: android-reports, path: out}
+      - run: |
+          git checkout --orphan previews && git rm -rfq . && mv out/screens . && rm -rf out
+          git add screens && git -c user.name=ci -c user.email=ci@localhost commit -qm previews && git push -f origin previews
   release:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: [server, android]

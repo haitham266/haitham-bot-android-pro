@@ -20,7 +20,7 @@ async def main():
     with tempfile.TemporaryDirectory() as d:
         db = DB(Path(d) / "x.db")
         bars = random_bars(1500, seed=4, start=2000, vol=.0015)
-        db.set("settings", config.merge(config.load({}), {"symbols": {"binance": [SYM, "BTCUSDT"]}, "risk": {"news_filter": False}}))
+        db.set("settings", config.merge(config.load({}), {"timeframe": "H1", "symbols": {"binance": [SYM, "BTCUSDT"]}, "risk": {"news_filter": False}}))
         feed = FakeFeed({SYM: bars, "BTCUSDT": random_bars(1500, seed=9, start=50000)})
         e = Engine(db, Vault(db, Path(d)), feed)
         e.running = True

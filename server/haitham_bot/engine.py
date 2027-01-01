@@ -774,7 +774,7 @@ class Engine:
             t["reasons"] = json.loads(t["reasons"] or "[]")
         out["open"] = rows
         out["stats"] = self.stats(vid)
-        out["market"] = [m for s, m in self.market.items() if s in self.symbols]
+        out["market"] = [m for s, m in self.market.items() if s in self.symbols and m["tf"] == self.settings["timeframe"]]
         out["pending"] = self.db.one("SELECT COUNT(*) n FROM signals WHERE status='pending' AND venue=?", self.venue_id)["n"]
         return out
 

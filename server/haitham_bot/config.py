@@ -14,7 +14,7 @@ TZ_OFFSET = int(float(os.environ.get("HB_TZ_OFFSET", "3")) * 3600)   # trading-d
 DEFAULTS = {
     "mode": "paper",                       # paper | semi | auto
     "paper_feed": "binance",               # binance | broker (prices used for paper trading)
-    "timeframe": "H1",
+    "timeframe": "H4",                     # small timeframes lost to costs in every test we ran
     "symbols": {"binance": ["BTCUSDT", "PAXGUSDT"], "broker": []},
     "strategies": {n: {"enabled": n in ("trend", "breakout"), "params": dict(s["params"])} for n, s in STRATEGIES.items()},
     "risk": {

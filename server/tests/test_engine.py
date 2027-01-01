@@ -17,7 +17,7 @@ SYM = "XAUUSD"
 
 def make(db, tmp_path, **risk):
     feed = FakeFeed({SYM: random_bars(1500, start=2000)})
-    db.set("settings", config.merge(config.load({}), {"symbols": {"binance": [SYM]}, "risk": {"news_filter": False, **risk}}))
+    db.set("settings", config.merge(config.load({}), {"timeframe": "H1", "symbols": {"binance": [SYM]}, "risk": {"news_filter": False, **risk}}))
     e = Engine(db, Vault(db, tmp_path), feed)
     e.paper.balance = 10000
     return e, feed

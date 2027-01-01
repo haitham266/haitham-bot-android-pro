@@ -15,7 +15,7 @@ from haitham_bot.security import Auth, Vault, ensure_cert, pairing_string
 
 @pytest.fixture
 def ctx(db, tmp_path):
-    db.set("settings", config.merge(config.load({}), {"symbols": {"binance": ["XAUUSD"]}, "risk": {"news_filter": False}}))
+    db.set("settings", config.merge(config.load({}), {"timeframe": "H1", "symbols": {"binance": ["XAUUSD"]}, "risk": {"news_filter": False}}))
     e = Engine(db, Vault(db, tmp_path), FakeFeed({"XAUUSD": random_bars(3000, start=2000)}))
     with TestClient(create_app(e, db)) as c:
         tok = c.post("/api/pair", json={"code": Auth(db).new_code(), "device": "phone"}).json()["token"]
