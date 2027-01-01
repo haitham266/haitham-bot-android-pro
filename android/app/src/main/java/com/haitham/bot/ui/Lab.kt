@@ -122,7 +122,7 @@ private fun Report(ui: Ui, r: JSONObject, back: () -> Unit) {
     val v = r.obj("verdict"); val ok = v.optBoolean("passed"); val wf = r.obj("walk_forward"); val costs = r.obj("costs")
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(14.dp)) {
         Big(t("رجوع", "Back"), color = C.raised, onClick = back)
-        Title("${r.str("symbol")} · ${ltr(r.str("timeframe"))} · ${ui.strategy(r.str("strategy"))}", "${r.optInt("bars")} ${t("شمعة", "candles")} · ${time(r.obj("full").num("from"))} — ${time(r.obj("full").num("to"))}")
+        Title("${r.str("symbol")} · ${ltr(r.str("timeframe"))} · ${ui.strategy(r.str("strategy"))}", "${r.optInt("bars")} ${t("شمعة", "candles")} · ${day(r.obj("full").num("from"))} — ${day(r.obj("full").num("to"))}")
         Panel {
             Text(if (ok) t("اجتاز الاختبار", "Passed the test") else t("لم يجتز الاختبار", "Did not pass"), style = MaterialTheme.typography.headlineSmall, color = if (ok) C.up else C.down)
             Note(if (ok) t("يستحق التجربة على الحساب التجريبي. هذا ليس وعدًا بالربح.", "Worth trying on paper. This is not a promise of profit.") else t("لا تستخدم هذه التركيبة بمال حقيقي.", "Do not use this combination with real money."))

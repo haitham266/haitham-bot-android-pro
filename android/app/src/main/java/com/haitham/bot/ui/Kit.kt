@@ -217,6 +217,14 @@ fun Field(value: String, label: String, secret: Boolean = false, number: Boolean
         colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = C.line, focusedBorderColor = C.gold, cursorColor = C.gold),
     )
 
+private fun withUnit(v: Double?, unit: String) = when {
+    unit.isBlank() -> plain(v)
+    unit == "%" || unit == "×" || unit == "R" -> ltr(plain(v).filter { it.code !in 0x2066..0x2069 } + unit)
+    else -> plain(v) + " " + if (unit.any { it in 'ء'..'ي' }) unit else ltr(unit)
+}
+
+fun day(ts: Double?): String = if (ts == null || ts <= 0) "—" else ltr(SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Date((ts * 1000).toLong())))
+
 /** A number that is saved when the keyboard's Done key or the save button is pressed. */
 @Composable
 fun NumberRow(title: String, value: Double?, unit: String = "", range: String? = null, onSave: (Double) -> Unit) {
@@ -227,7 +235,7 @@ fun NumberRow(title: String, value: Double?, unit: String = "", range: String? =
     ) {
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = C.text)
         Spacer(Modifier.width(12.dp))
-        Text(plain(value) + if (unit.isBlank()) "" else " $unit", style = MaterialTheme.typography.labelLarge, color = C.gold)
+        Text(withUnit(value, unit), style = MaterialTheme.typography.labelLarge, color = C.gold)
     }
     if (edit) {
         var txt by remember { mutableStateOf(value?.let { plain(it).filter { c -> c.isDigit() || c == '.' || c == '-' } } ?: "") }

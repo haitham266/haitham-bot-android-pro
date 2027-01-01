@@ -69,7 +69,7 @@ fun CandleChart(data: List<Candle>, live: Double?, levels: List<Level>, modifier
                 val m = tm.measure(axisPrice(p), label.copy(color = if (filled) C.ink else color))
                 val ty = (yy - m.size.height / 2f).coerceIn(0f, size.height - m.size.height)
                 if (filled) drawRoundRect(color, Offset(w + 4.dp.toPx(), ty - 2f), Size(m.size.width + 10.dp.toPx(), m.size.height + 4f), CornerRadius(8f))
-                drawText(m, topLeft = Offset(w + 9.dp.toPx(), ty))
+                if (filled || kotlin.math.abs(yy - y(last)) > m.size.height) drawText(m, topLeft = Offset(w + 9.dp.toPx(), ty))
             }
             levels.forEach { line(it.price, it.color, it.dashed, false) }
             line(last, C.gold, true, true)

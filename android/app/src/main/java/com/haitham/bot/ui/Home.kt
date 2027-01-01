@@ -154,7 +154,7 @@ private fun ChartPanel(ui: Ui, s: JSONObject, preset: List<Candle>?) {
         val bid = px?.num("bid")
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Text(price(bid), style = MaterialTheme.typography.headlineSmall, color = C.text)
-            if (px != null) Text(t("السبريد ", "Spread ") + price((px.num("ask") ?: 0.0) - (bid ?: 0.0)), style = MaterialTheme.typography.bodySmall, color = C.dim)
+            if (px != null) Text(t("السبريد ", "Spread ") + plain((px.num("ask") ?: 0.0) - (bid ?: 0.0)), style = MaterialTheme.typography.bodySmall, color = C.dim)
         }
         val lv = s.arr("open").filter { it.str("symbol") == sym }.flatMap {
             listOfNotNull(it.num("entry")?.let { p -> Level(p, C.text, false) }, it.num("sl")?.let { p -> Level(p, C.down, true) }, it.num("tp")?.let { p -> Level(p, C.up, true) })
@@ -186,7 +186,7 @@ private fun StartStop(ui: Ui, s: JSONObject) {
         }
         val n = ui.symbols().size
         Note(
-            if (on) t("البوت يعمل ويراقب $n أصول على إطار ", "Running: watching $n instruments on ") + ltr(s.str("timeframe"))
+            if (on) t("البوت يعمل · عدد الأصول $n · الإطار ", "Running: watching $n instruments on ") + ltr(s.str("timeframe"))
             else t("البوت متوقف ولن يفتح صفقات جديدة", "Stopped: no new trades will open"),
         )
     }

@@ -1,6 +1,6 @@
 name: build
 on:
-  push: {branches: [main, build-v1]}
+  push: {branches: [main]}
   pull_request:
   workflow_dispatch:
 permissions: {contents: read}
@@ -64,18 +64,6 @@ jobs:
           path: |
             android/app/build/screens
             android/app/build/reports
-  previews:
-    if: github.ref == 'refs/heads/build-v1'
-    needs: android
-    runs-on: ubuntu-latest
-    permissions: {contents: write}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: {name: android-reports, path: out}
-      - run: |
-          git checkout --orphan previews && git rm -rfq . && mv out/screens . && rm -rf out
-          git add screens && git -c user.name=ci -c user.email=ci@localhost commit -qm previews && git push -f origin previews
   release:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: [server, android]
