@@ -38,6 +38,14 @@ jobs:
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: "17"}
       - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/cache@v4
+        with: {path: ~/.m2/repository/org/robolectric, key: robolectric-4.14.1-34}
+      - name: Fetch the Android test runtime (retried, the mirror is sometimes slow)
+        run: |
+          V=14-robolectric-10818077-i7; D=~/.m2/repository/org/robolectric/android-all-instrumented/$V
+          [ -s $D/android-all-instrumented-$V.jar ] && exit 0
+          mkdir -p $D; for e in jar pom; do for s in "" .sha512; do
+            curl -fsSL --retry 8 --retry-all-errors --retry-delay 5 -o $D/android-all-instrumented-$V.$e$s https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/$V/android-all-instrumented-$V.$e$s; done; done; ls -la $D
       - name: Own signing key (optional)
         env: {KEY: "${{ secrets.HB_KEYSTORE_B64 }}"}
         run: |
