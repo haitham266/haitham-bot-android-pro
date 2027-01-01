@@ -12,7 +12,7 @@ c.put("/api/settings", json={"symbols": {"binance": ["BTCUSDT", "PAXGUSDT"]}, "t
 c.post("/api/start").raise_for_status()
 for _ in range(30):
     s = c.get("/api/state").json()
-    if s["feed_ok"] and len(s["market"]) == 2:
+    if s["feed_ok"] and len(s["market"]) == 2 and len(s["prices"]) == 2:      # quiet markets quote a few seconds later
         break
     time.sleep(2)
 for m in s["market"]:                                  # last 5-minute close must agree with the live quote
