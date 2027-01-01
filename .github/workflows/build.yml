@@ -17,9 +17,9 @@ jobs:
         working-directory: server
       - name: The same tests on the library set that ships inside the phone app
         run: |
-          python -m venv app-env && app-env/bin/pip install -q --no-deps --find-links android/wheels -r android/requirements-app.txt
+          python -m venv app-env && app-env/bin/pip install -q --find-links android/wheels -r android/requirements-app.txt
           app-env/bin/pip install -q pytest==8.3.4 pytest-asyncio==0.25.0
-          cd server && PYTHONPATH=../android/app/src/main/python ../app-env/bin/python -m pytest -q
+          cd server && ../app-env/bin/python -m pytest -q
       - name: Build and start the container with the production limits
         run: |
           cd deploy

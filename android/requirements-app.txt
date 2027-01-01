@@ -34,3 +34,5 @@ metaapi-cloud-copyfactory-sdk==12.0.0
 metaapi-cloud-metastats-sdk==6.0.0
 numpy==1.26.2
 cryptography==42.0.8
+psutil==0.0.1
+rapidfuzz==0.0.1

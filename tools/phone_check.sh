@@ -18,7 +18,7 @@ PY
   [ -s $OUT/xy ] && adb shell input tap $(cat $OUT/xy); }
 waitfor() { for _ in $(seq "$2"); do texts > $OUT/t; grep -qE "$1" $OUT/t && { cat $OUT/t; return 0; }; sleep 3; done; echo "NOT FOUND: $1"; cat $OUT/t; return 1; }
 shot() { adb exec-out screencap -p > $OUT/$1.png; }
-die() { echo "FAILED: $1"; shot fail; adb logcat -d | grep -E "LocalEngine|python|AndroidRuntime|FATAL" | tail -60; exit 1; }
+die() { echo "FAILED: $1"; shot fail; adb logcat -d | grep -E "LocalEngine|python.std|FATAL|E AndroidRuntime" | tail -60; exit 1; }
 
 adb install -r "$APK" && adb shell pm grant $P android.permission.POST_NOTIFICATIONS
 adb logcat -c; T0=$(date +%s); adb shell am start -n $P/.MainActivity

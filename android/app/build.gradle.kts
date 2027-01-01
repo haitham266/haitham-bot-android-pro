@@ -50,14 +50,14 @@ chaquopy {
         version = "3.12"
         buildPython(System.getenv("HB_PYTHON") ?: "python3.12")
         pip {
-            options("--no-deps", "--find-links", file("../wheels").absolutePath)
+            options("--find-links", file("../wheels").absolutePath)
             install("-r", file("../requirements-app.txt").absolutePath)
         }
     }
     sourceSets {
         getByName("main") {
             srcDir("../../server")
-            include("haitham_bot/**", "psutil.py", "rapidfuzz.py")
+            include("haitham_bot/**")
         }
     }
 }
