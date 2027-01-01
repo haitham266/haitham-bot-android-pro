@@ -27,6 +27,19 @@ jobs:
         run: python tools/live_check.py | tee live-check.txt
       - if: always()
         run: docker logs haitham-bot 2>&1 | tail -40
+      - name: The phone installer, first install then update
+        shell: bash
+        env: {BR: "${{ github.head_ref || github.ref_name }}"}
+        run: |
+          (cd deploy && docker compose -p hb down -v)
+          python3 -m http.server 9555 >/dev/null 2>&1 &        # a port that is already taken must be skipped
+          sleep 1
+          sudo HB_BRANCH="$BR" bash deploy/install.sh | tee one.txt
+          grep -q '^HB1\.' one.txt && sudo grep -q 'HB_PUBLIC_PORT=9556' /opt/haitham-bot/.env
+          sudo docker exec haitham-bot sha256sum /data/tls.crt > a
+          sudo HB_BRANCH="$BR" bash deploy/install.sh > two.txt && grep -q '^HB1\.' two.txt
+          sudo docker exec haitham-bot sha256sum /data/tls.crt | diff a -      # data survives an update
+          sudo hb status; sudo hb backup
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: live-check, path: live-check.txt}
