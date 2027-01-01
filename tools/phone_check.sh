@@ -16,10 +16,11 @@ for n in re.findall(r"<node[^>]+>", open("phone/u.xml", encoding="utf8").read())
         a,b,c,d = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', n).groups()); print((a+c)//2, (b+d)//2); break
 PY
   [ -s $OUT/xy ] && adb shell input tap $(cat $OUT/xy); }
-waitfor() { for _ in $(seq "$2"); do texts > $OUT/t; grep -qE "$1" $OUT/t && { cat $OUT/t; return 0; }; sleep 3; done; echo "NOT FOUND: $1"; cat $OUT/t; return 1; }
+waitfor() { for _ in $(seq "$2"); do texts > $OUT/t; grep -q "isn't responding" $OUT/t && tap "Wait"; grep -qE "$1" $OUT/t && { cat $OUT/t; return 0; }; sleep 3; done; echo "NOT FOUND: $1"; cat $OUT/t; return 1; }
 shot() { adb exec-out screencap -p > $OUT/$1.png; }
 die() { echo "FAILED: $1"; shot fail; adb logcat -d | grep -E "LocalEngine|python.std|FATAL|E AndroidRuntime" | tail -60; exit 1; }
 
+adb shell settings put global hide_error_dialogs 1; sleep 25      # let the emulator itself settle
 adb install -r "$APK" && adb shell pm grant $P android.permission.POST_NOTIFICATIONS
 adb logcat -c; T0=$(date +%s); adb shell am start -n $P/.MainActivity
 waitfor "تشغيل على هذا الجوال" 20 || die start; shot a_start
