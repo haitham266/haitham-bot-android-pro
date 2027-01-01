@@ -349,7 +349,7 @@ def create_app(engine: Engine | None = None, db: DB | None = None) -> FastAPI:
             raise fail("اختيار غير صالح", "Invalid choice")
         if db.one("SELECT id FROM backtests WHERE status='running'"):
             raise fail("يوجد اختبار قيد التنفيذ", "A backtest is already running", 409)
-        bid = db.insert("backtests", ts=time.time(), status="running", symbol=p.symbol, tf=p.timeframe, strategy=p.strategy,
+        bid = db.insert("backtests", ts=time.time(), status="running", symbol=p.symbol, tf="S1" if p.strategy == "fast" else p.timeframe, strategy=p.strategy,
                         params=json.dumps(eng.fast_rule() if p.strategy == "fast" else eng.settings["strategies"][p.strategy]["params"]), feed=p.source)
         spawn(eng.run_backtest(bid, p.symbol, p.timeframe, p.strategy, p.bars, p.source == "broker"))
         return {"id": bid}

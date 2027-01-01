@@ -111,18 +111,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: phone, path: phone/*.png}
-  previews:
-    if: always() && github.head_ref == 'phone-only'
-    needs: [android, phone]
-    runs-on: ubuntu-latest
-    permissions: {contents: write}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: {path: out}
-      - run: |
-          git checkout --orphan p && git rm -rfq . && mkdir s && cp out/android-reports/screens/*.png out/phone/*.png s/ || true
-          rm -rf out; git add s && git -c user.name=ci -c user.email=ci@localhost commit -qm previews && git push -f origin p:previews
   release:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: [server, android, phone]
