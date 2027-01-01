@@ -189,7 +189,9 @@ def create_app(engine: Engine | None = None, db: DB | None = None) -> FastAPI:
         v = eng.venue
         if not eng.symbols:
             raise fail("اختر أصلًا واحدًا على الأقل", "Choose at least one instrument")
-        if not any(s["enabled"] for s in eng.settings["strategies"].values()):
+        if eng.is_fast and eng.settings["mode"] == "semi":
+            raise fail("الأسلوب السريع يعمل في الوضع الآلي أو التجريبي فقط", "Fast style works only in auto or paper mode")
+        if not eng.is_fast and not any(s["enabled"] for s in eng.settings["strategies"].values()):
             raise fail("فعّل استراتيجية واحدة على الأقل", "Enable at least one strategy")
         if eng.live and not eng.live_gate()["ok"]:
             raise fail("شروط التداول على الحساب غير مكتملة", "Live trading conditions are not met")
@@ -280,6 +282,7 @@ def create_app(engine: Engine | None = None, db: DB | None = None) -> FastAPI:
         eng.settings = new
         eng.save_settings()
         eng._pick_paper_feed()
+        eng._apply_spreads()
         eng._last_bar.clear()
         eng.recheck_gate()
         eng.audit("تغيير الإعدادات", "Settings changed", patch=patch)
@@ -342,12 +345,12 @@ def create_app(engine: Engine | None = None, db: DB | None = None) -> FastAPI:
     # -- lab -----------------------------------------------------------------------------------
     @app.post("/api/backtests")
     async def backtest(p: Backtest, _=U):
-        if p.timeframe not in TF_SECONDS or p.strategy not in STRATEGIES or p.source not in ("binance", "broker"):
+        if p.timeframe not in TF_SECONDS or p.strategy not in (*STRATEGIES, "fast") or p.source not in ("binance", "broker"):
             raise fail("اختيار غير صالح", "Invalid choice")
         if db.one("SELECT id FROM backtests WHERE status='running'"):
             raise fail("يوجد اختبار قيد التنفيذ", "A backtest is already running", 409)
         bid = db.insert("backtests", ts=time.time(), status="running", symbol=p.symbol, tf=p.timeframe, strategy=p.strategy,
-                        params=json.dumps(eng.settings["strategies"][p.strategy]["params"]), feed=p.source)
+                        params=json.dumps(eng.fast_rule() if p.strategy == "fast" else eng.settings["strategies"][p.strategy]["params"]), feed=p.source)
         spawn(eng.run_backtest(bid, p.symbol, p.timeframe, p.strategy, p.bars, p.source == "broker"))
         return {"id": bid}
 
@@ -357,7 +360,7 @@ def create_app(engine: Engine | None = None, db: DB | None = None) -> FastAPI:
         for r in rows:
             res = json.loads(r.pop("result") or "null")
             r["params"], r["error"] = json.loads(r["params"]), json.loads(r["error"]) if (r["error"] or "").startswith("{") else r["error"]
-            r["summary"] = res and {"oos": res["out_of_sample"], "wf": res["walk_forward"]["expectancy_r"]}
+            r["summary"] = res and ({"oos": res["late"]} if res.get("kind") == "fast" else {"oos": res["out_of_sample"]})
             if isinstance(r["error"], str):
                 r["error"] = {"ar": "انقطع الاختبار", "en": r["error"]}
         return rows

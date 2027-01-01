@@ -63,6 +63,8 @@ fun SettingsScreen(ui: Ui, start: String = "") {
     if (page.isNotEmpty()) BackHandler { page = "" }
     val s = ui.settings!!
     when (page) {
+        "style" -> Page(t("أسلوب التداول", "Trading style"), { page = "" }) { StylePage(ui) }
+        "engine" -> Page(t("التشغيل على الجوال", "Running on this phone"), { page = "" }) { EnginePage() }
         "mode" -> Page(t("وضع التشغيل", "Trading mode"), { page = "" }) { ModePage(ui) }
         "broker" -> Page(t("حساب التداول", "Trading account"), { page = "" }) { BrokerPage(ui) }
         "symbols" -> SymbolsPage(ui) { page = "" }
@@ -76,16 +78,19 @@ fun SettingsScreen(ui: Ui, start: String = "") {
         else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(14.dp)) {
             Title(t("الإعدادات", "Settings"))
             val b = ui.state!!.obj("broker")
+            val fast = s.str("style") == "fast"
             Panel {
+                Nav(t("أسلوب التداول", "Trading style"), if (fast) t("سريع", "Fast") else t("شموع", "Candles")) { page = "style" }
+                if (ui.local) Nav(t("التشغيل على الجوال", "Running on this phone"), "") { page = "engine" }
                 Nav(t("وضع التشغيل", "Trading mode"), modeName(s.str("mode"))) { page = "mode" }
                 Nav(t("حساب التداول", "Trading account"), b.str("label").ifBlank { t("غير مربوط", "Not connected") }) { page = "broker" }
                 Nav(t("الأصول والإطار الزمني", "Instruments and timeframe"), ltr("${ui.symbols().size} · ${s.str("timeframe")}")) { page = "symbols" }
                 val on = s.obj("strategies").let { o -> o.keys().asSequence().count { o.obj(it).optBoolean("enabled") } }
-                Nav(t("الاستراتيجيات", "Strategies"), "$on") { page = "strategies" }
+                if (!fast) Nav(t("الاستراتيجيات", "Strategies"), "$on") { page = "strategies" }
             }
             Panel {
                 Nav(t("إدارة المخاطر", "Risk limits"), ltr("${plain(s.obj("risk").num("risk_pct"))}%")) { page = "risk" }
-                Nav(t("إدارة الصفقة", "Trade management"), "") { page = "manage" }
+                if (!fast) Nav(t("إدارة الصفقة", "Trade management"), "") { page = "manage" }
                 Nav(t("الحساب التجريبي", "Paper account"), "") { page = "paper" }
             }
             Panel {
@@ -117,6 +122,68 @@ private fun Page(title: String, back: () -> Unit, body: @Composable ColumnScope.
 @Composable
 private fun PageHead(title: String, back: () -> Unit) = Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
     Text(title, style = MaterialTheme.typography.titleLarge, color = C.text); TextButton(back) { Text(t("رجوع", "Back")) }
+}
+
+// ---- style: fast or candles --------------------------------------------------------------------
+@Composable
+private fun StylePage(ui: Ui) {
+    val s = ui.settings!!; val f = s.obj("fast"); val lim = ui.schema!!.obj("limits").obj("fast"); val fast = s.str("style") == "fast"
+    Chips(listOf("fast", "candles"), { it == s.str("style") }, { if (it == "fast") t("سكالبينج سريع", "Fast scalping") else t("شموع مغلقة", "Closed candles") }) { Hub.save(json("style" to it)) }
+    Note(if (fast) t("يدخل عند حركة سريعة غير معتادة، ويفتح عدة صفقات صغيرة بلوت تحدده أنت، ويغلقها بالهدف أو الوقف أو انتهاء الوقت.", "Enters on an unusually fast move, opens several small trades with your lot, and closes them by target, stop or time.") else t("يحلل الشموع المغلقة ويحسب الحجم تلقائيًا من نسبة المخاطرة.", "Analyses closed candles and sizes trades from your risk percentage."))
+    if (!fast) return
+    fun save(vararg p: Pair<String, Any?>) = Hub.save(json("fast" to json(*p)))
+    @Composable fun n(k: String, name: String, unit: String = "") = NumberRow(name, f.num(k), unit, range(lim.optJSONArray(k))) { save(k to it) }
+    val presets = ui.schema.obj("fast_presets")
+    fun isOn(p: JSONObject) = p.keys().asSequence().all { k -> if (k == "follow") p.optBoolean(k) == f.optBoolean(k) else kotlin.math.abs((p.num(k) ?: 0.0) - (f.num(k) ?: -1.0)) < 1e-9 }
+    Panel {
+        Title(t("إعداد جاهز", "Preset"))
+        Chips(listOf("video", "tested"), { isOn(presets.obj(it)) }, { if (it == "video") t("مثل الفيديو", "Like the video") else t("أبطأ وأهدافه أكبر", "Slower, larger targets") }) { Hub.save(json("fast" to presets.obj(it))) }
+        if (isOn(presets.obj("video"))) Note(t("خسر هذا الإعداد في اختبارنا على 40 يومًا من الأسعار الحقيقية، لأن السبريد أكبر من هدف الصفقة غالبًا.", "This preset lost in our test on 40 days of real prices, because the spread is often larger than the target."), C.down)
+        else if (isOn(presets.obj("tested"))) Note(t("أفضل ما وجدناه على الذهب، ونتيجته غير مستقرة. على البيتكوين خسر أغلب ما جربناه.", "The best we found on gold, with unstable results. On bitcoin most settings lost."), C.gold)
+    }
+    Panel {
+        n("lot", t("اللوت", "Lot"), t("لوت", "lot")); n("max_positions", t("أقصى عدد صفقات معًا", "Trades at the same time"))
+        n("target_pct", t("هدف الصفقة من السعر", "Target, % of price"), "%"); n("stop_pct", t("وقف الصفقة من السعر", "Stop, % of price"), "%")
+        ui.symbols().forEach { sym ->
+            val unit = when { sym.startsWith("XAU") || sym.startsWith("GOLD") -> 100.0; sym.startsWith("BTC") || sym.startsWith("ETH") -> 1.0; else -> null }
+            val px = ui.state!!.obj("prices").optJSONObject(sym)?.num("bid")
+            if (unit != null && px != null && ui.symbolsKey() == "binance") {
+                val k = px * unit * (f.num("lot") ?: 0.0) / 100
+                Pair2("$sym · ${t("هدف / وقف", "target / stop")}", money(k * (f.num("target_pct") ?: 0.0), sign = true) + "  /  " + money(-k * (f.num("stop_pct") ?: 0.0)))
+            }
+        }
+    }
+    Panel {
+        Title(t("الجلسة", "Session"), t("تبدأ عند الضغط على START. يتوقف البوت وحده عند بلوغ أحدهما.", "Starts when you press START. The bot stops by itself at either one."))
+        n("session_loss", t("أقصى خسارة للجلسة", "Maximum session loss"), "USD"); n("session_target", t("هدف ربح الجلسة (0 = بلا)", "Session profit target (0 = none)"), "USD")
+    }
+    Panel {
+        Title(t("شرط الدخول", "Entry rule"))
+        n("window_s", t("يقيس الحركة خلال", "Measures the move over"), t("ثانية", "s")); n("power", t("قوة الحركة المطلوبة", "Required strength"), "×")
+        n("gap_s", t("أقل فاصل بين صفقتين", "Minimum gap between trades"), t("ثانية", "s")); n("hold_s", t("أقصى مدة للصفقة", "Maximum trade time"), t("ثانية", "s"))
+        Toggle(t("الدخول مع اتجاه الحركة", "Trade with the move"), t("عند الإيقاف يدخل عكسها", "When off, trades against it"), f.optBoolean("follow"), !ui.busy) { save("follow" to it) }
+    }
+}
+
+@SuppressLint("BatteryLife")
+@Composable
+private fun EnginePage() {
+    val ctx = LocalContext.current
+    val pm = ctx.getSystemService(PowerManager::class.java)
+    var free by remember { mutableStateOf(pm.isIgnoringBatteryOptimizations(ctx.packageName)) }
+    LaunchedEffect(Unit) { while (true) { free = pm.isIgnoringBatteryOptimizations(ctx.packageName); kotlinx.coroutines.delay(1500) } }
+    Panel {
+        Pair2(t("العمل في الخلفية", "Background work"), if (free) t("مسموح", "Allowed") else t("مقيد", "Restricted"), if (free) C.up else C.down)
+        if (!free) Big(t("السماح بالعمل الدائم", "Allow non-stop running"), Modifier.fillMaxWidth()) {
+            runCatching { ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + ctx.packageName))) }
+        }
+        Note(t("أبقِ الجوال مشحونًا ومتصلًا. يمكنك إغلاق الشاشة. لا تستخدم «إيقاف إجباري» للتطبيق.", "Keep the phone charged and online. The screen can be off. Do not force-stop the app."))
+        Note(t("في شاومي وهواوي وأوبو فعّل أيضًا «التشغيل التلقائي» للتطبيق من إعدادات الجوال.", "On Xiaomi, Huawei and Oppo also enable Autostart for the app in the phone's settings."))
+    }
+    Panel {
+        Title(t("لو انقطع الإنترنت أو انطفأ الجوال", "If the internet or the phone goes off"))
+        Note(t("الصفقات الحقيقية تبقى محمية بوقف الخسارة والهدف عند الوسيط. لا تُفتح صفقات جديدة، ولا يعمل الإغلاق بالوقت أو حد الجلسة حتى يعود الجوال.", "Real trades keep their stop and target at the broker. No new trades open, and time and session limits pause until the phone is back."))
+    }
 }
 
 // ---- mode ----------------------------------------------------------------------------------------
@@ -177,7 +244,7 @@ private fun BrokerPage(ui: Ui) {
         if (st == "connected" && ui.settings!!.str("mode") == "paper") Toggle(t("التداول التجريبي بأسعار وسيطك", "Paper trade with your broker's prices"), on = ui.settings.str("paper_feed") == "broker") { Hub.save(json("paper_feed" to if (it) "broker" else "binance")) }
         Big(t("فصل الحساب وحذف بياناته", "Disconnect and delete credentials"), Modifier.fillMaxWidth(), C.raised) { del = true }
     }
-    if (del) Ask(t("فصل الحساب؟", "Disconnect?"), t("تُحذف بيانات الربط من سيرفرك.", "The credentials are deleted from your server."), t("فصل", "Disconnect"), C.down, { del = false }) { Hub.act("DELETE", "/api/broker", ok = t("تم الفصل", "Disconnected")) }
+    if (del) Ask(t("فصل الحساب؟", "Disconnect?"), t("تُحذف بيانات الربط من البوت.", "The credentials are deleted from the bot."), t("فصل", "Disconnect"), C.down, { del = false }) { Hub.act("DELETE", "/api/broker", ok = t("تم الفصل", "Disconnected")) }
 
     var type by rememberSaveable { mutableStateOf("metatrader") }
     val f = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
@@ -200,7 +267,7 @@ private fun BrokerPage(ui: Ui) {
                 val name = brokers.first { it.str("id") == id }.str("name").takeIf { id != "other" } ?: f["server"]!!.substringBefore('-')
                 Hub.act("PUT", "/api/broker", json("type" to "metatrader", "label" to name, "platform" to ver, "login" to ascii(f["login"]!!), "password" to f["password"], "server" to f["server"]!!.trim(), "token" to f["token"]!!.filterNot { it.isWhitespace() }), t("قُبلت البيانات، جارٍ الاتصال", "Accepted, connecting")) { f.clear() }
             }
-            Note(t("كلمة مرور الحساب تُرسل إلى MetaApi مباشرة ولا يخزنها سيرفرك.", "The account password goes to MetaApi and is not stored on your server."))
+            Note(t("كلمة مرور الحساب تُرسل إلى MetaApi ولا تُخزن هنا.", "The account password goes to MetaApi and is not stored here."))
         } else {
             Note(t("من المنطقة الشخصية: API Management ثم أنشئ مفتاحًا بصلاحية Trading فقط. لا تفعّل Transfers.", "In your Personal Area open API Management and create a key with the Trading scope only. Never enable Transfers."))
             fld("account_id", t("رقم حساب التداول", "Trading account number")); fld("gateway", t("العنوان من DNS Hostnames", "Host from DNS Hostnames"))
@@ -314,6 +381,9 @@ private fun PaperPage(ui: Ui) {
     var ask by remember { mutableStateOf<Double?>(null) }
     Panel {
         NumberRow(t("رصيد البداية", "Starting balance"), p.num("start_balance"), "USD") { ask = it }
+        NumberRow(t("سبريد البيتكوين", "Bitcoin spread"), p.num("btc_spread"), "USD") { Hub.save(json("paper" to json("btc_spread" to it))) }
+        NumberRow(t("سبريد الذهب", "Gold spread"), p.num("gold_spread"), "USD") { Hub.save(json("paper" to json("gold_spread" to it))) }
+        Note(t("اكتب السبريد الفعلي عند وسيطك لتكون التجربة صادقة.", "Enter your broker's real spread to keep the trial honest."))
         NumberRow(t("الانزلاق السعري المفترض", "Assumed slippage"), p.num("slippage_pct"), "%") { Hub.save(json("paper" to json("slippage_pct" to it))) }
         Big(t("بدء حساب تجريبي جديد", "Start a new paper account"), Modifier.fillMaxWidth(), C.raised) { ask = p.num("start_balance") }
     }
@@ -337,7 +407,7 @@ private fun AlertsPage(ui: Ui) {
     val n = ui.settings!!.obj("notify")
     Panel {
         Toggle(t("تشغيل الإشعارات", "Enable notifications"), t("يبقى التطبيق متصلًا بالسيرفر في الخلفية. اسمح له بالعمل دون قيود البطارية.", "Keeps a background link to your server. Allow it to run without battery limits."), on) {
-            if (!it) { Hub.vault.alerts = false; on = false; AlertService.stop(ctx) } else if (Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS) else enable()
+            if (!it) { Hub.vault.alerts = false; on = false; if (!ui.local) AlertService.stop(ctx) } else if (Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS) else enable()
         }
     }
     if (on) Panel {
@@ -363,10 +433,10 @@ private fun SecurityPage(ui: Ui) {
             }
         }
     }
-    Big(t("إلغاء ربط هذا الجوال", "Unpair this phone"), Modifier.fillMaxWidth(), C.raised) { bye = true }
-    if (bye) Ask(t("إلغاء الربط؟", "Unpair?"), t("يواصل البوت عمله على السيرفر. تحتاج رمز ربط جديد للعودة.", "The bot keeps running on the server. You need a new pairing code to return."), t("إلغاء الربط", "Unpair"), C.down, { bye = false }) {
+    Big(if (ui.local) t("إيقاف المحرك على هذا الجوال", "Stop running on this phone") else t("إلغاء ربط هذا الجوال", "Unpair this phone"), Modifier.fillMaxWidth(), C.raised) { bye = true }
+    if (bye) Ask(if (ui.local) t("إيقاف المحرك؟", "Stop the engine?") else t("إلغاء الربط؟", "Unpair?"), if (ui.local) t("يتوقف التداول على هذا الجوال. السجل والإعدادات تبقى محفوظة.", "Trading on this phone stops. History and settings are kept.") else t("يواصل البوت عمله على السيرفر. تحتاج رمز ربط جديد للعودة.", "The bot keeps running on the server. You need a new pairing code to return."), if (ui.local) t("إيقاف", "Stop") else t("إلغاء الربط", "Unpair"), C.down, { bye = false }) {
         val me = devs.firstOrNull { it.optBoolean("me") }?.optLong("id")
-        if (me == null) Hub.forget() else Hub.act("DELETE", "/api/devices/$me") { Hub.forget() }
+        if (me == null || ui.local) Hub.forget() else Hub.act("DELETE", "/api/devices/$me") { Hub.forget() }
     }
 }
 

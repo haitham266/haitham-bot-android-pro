@@ -1,6 +1,5 @@
 name: fast-study
 on:
-  pull_request: {paths: ["tools/fast_study.py", ".github/workflows/study.yml"]}
   workflow_dispatch:
 permissions: {contents: read}
 jobs:

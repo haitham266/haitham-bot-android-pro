@@ -48,6 +48,16 @@ class FakeFeed(Feed):
     async def subscribe(self, symbols):
         self.symbols = symbols
 
+    def spread_of(self, symbol):
+        return 0.1
+
+    async def seconds(self, symbol, count):
+        from haitham_bot.models import Bars
+        rng = np.random.default_rng(3)
+        c = 2000 + np.cumsum(rng.normal(0, .05, 60000))
+        o = np.concatenate([[2000.0], c[:-1]])
+        return Bars(np.arange(60000) + int(time.time()) - 60000, o, np.maximum(o, c), np.minimum(o, c), c, np.ones(60000))
+
 
 @pytest.fixture
 def db(tmp_path):

@@ -40,7 +40,7 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         if (leftAt != 0L && SystemClock.elapsedRealtime() - leftAt > GRACE) unlocked = false
         Hub.hold("ui")
-        if (Hub.ui.value.paired && Hub.vault.alerts) AlertService.start(this)
+        if (Hub.ui.value.local || Hub.ui.value.paired && Hub.vault.alerts) AlertService.start(this)
     }
 
     override fun onResume() {

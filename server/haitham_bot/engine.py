@@ -6,6 +6,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import os
 import sys
 import tempfile
 import time
@@ -13,8 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
-from . import analyst, config
-from .backtest import full_test  # noqa: F401  (import check at startup)
+from . import analyst, config, fast
+from .backtest import full_test, luck_probability
 from .brokers.base import Broker, BrokerError, Rejected, Unknown
 from .brokers.binance import BinanceFeed
 from .brokers.paper import PaperBroker
@@ -31,7 +32,7 @@ HISTORY = 1500                 # candles loaded per instrument
 TRADES_FOR_LIVE = 20           # closed paper trades required before real money
 SIDE_AR = {"buy": "شراء", "sell": "بيع"}
 EXIT_AR = {"sl": "وقف الخسارة", "tp": "تحقق الهدف", "trail": "وقف متحرك", "manual": "إغلاق يدوي", "limit": "حد الخسارة",
-           "emergency": "زر الطوارئ", "day_end": "نهاية اليوم", "stop_out": "نقص الهامش", "broker": "أغلقها الوسيط", "no_stop": "تعذر وضع الوقف"}
+           "emergency": "زر الطوارئ", "time": "انتهى وقت الصفقة", "session": "نهاية الجلسة", "day_end": "نهاية اليوم", "stop_out": "نقص الهامش", "broker": "أغلقها الوسيط", "no_stop": "تعذر وضع الوقف"}
 
 
 def day_key(ts: float) -> int:
@@ -65,6 +66,10 @@ class Engine:
         self._broker_task: asyncio.Task | None = None
         self._said: dict[str, float] = {}
         self.started = time.time()
+        self._sec: dict[str, list] = {}                  # fast style: [last second, [one mid price per second]]
+        self._next_fast: dict[str, float] = {}
+        self.fast_note: dict[str, dict] = {}
+        self._apply_spreads()
         self.last_step = time.time()
 
     # ======================== lifecycle ========================
@@ -77,7 +82,7 @@ class Engine:
         except BrokerError as e:
             log.warning("paper catch-up: %s", e)
         self._tasks = [asyncio.create_task(self._loop("step", self._step, 1)),
-                       asyncio.create_task(self._loop("slow", self._slow, 60))]
+                       asyncio.create_task(self._loop("fast", self._fast, 0.5)), asyncio.create_task(self._loop("slow", self._slow, 60))]
         if self.vault.get("broker"):
             self.connect_broker()
         if self.running:
@@ -210,6 +215,18 @@ class Engine:
         self.save_settings()
         self._pick_paper_feed()
 
+    def _apply_spreads(self):
+        if isinstance(getattr(self.feed, "spreads", None), dict):
+            p = self.settings["paper"]
+            self.feed.spreads.update(BTCUSD=p["btc_spread"], XAUUSD=p["gold_spread"])
+
+    @property
+    def is_fast(self) -> bool:
+        return self.settings["style"] == "fast"
+
+    def fast_rule(self) -> dict:
+        return {k: self.settings["fast"][k] for k in config.FAST_RULE}
+
     def save_settings(self):
         self.db.set("settings", self.settings)
 
@@ -227,10 +244,11 @@ class Engine:
         checks.append(dict(id="broker", ok=connected, ar="حساب التداول متصل", en="Trading account connected"))
         real = not (b and b.is_demo is True)
         if real:
-            on = [n for n, s in self.settings["strategies"].items() if s["enabled"]]
+            on = ["fast"] if self.is_fast else [n for n, s in self.settings["strategies"].items() if s["enabled"]]
+            title = lambda n, k: {"ar": "السكالبينج السريع", "en": "Fast scalping"}[k] if n == "fast" else STRATEGIES[n][k]  # noqa: E731
             missing = [(n, s) for n in on for s in self.settings["symbols"]["broker"] if not self._has_passed(n, s)]
-            ex = f" ({STRATEGIES[missing[0][0]]['ar']} / {missing[0][1]})" if missing else ""
-            ex_en = f" ({STRATEGIES[missing[0][0]]['en']} / {missing[0][1]})" if missing else ""
+            ex = f" ({title(missing[0][0], 'ar')} / {missing[0][1]})" if missing else ""
+            ex_en = f" ({title(missing[0][0], 'en')} / {missing[0][1]})" if missing else ""
             checks.append(dict(id="backtest", ok=bool(on and self.settings["symbols"]["broker"] and not missing),
                                ar="كل استراتيجية مفعلة اجتازت الاختبار على كل أصل بإعداداتها الحالية" + ex,
                                en="Every enabled strategy passed the test on every instrument with its current settings" + ex_en))
@@ -240,6 +258,10 @@ class Engine:
         return {"real": real, "ok": all(c["ok"] for c in checks), "checks": checks}
 
     def _has_passed(self, strategy, symbol) -> bool:
+        if strategy == "fast":                         # one-second history exists only on Binance: matched by instrument family
+            fam = "BTCUSD" if "BTC" in symbol.upper() else "XAUUSD" if any(x in symbol.upper() for x in ("XAU", "GOLD")) else symbol
+            return any(json.loads(r["params"]) == self.fast_rule() for r in self.db.all(
+                "SELECT params FROM backtests WHERE passed=1 AND strategy='fast' AND symbol=? AND ts>?", fam, time.time() - 45 * 86400))
         p = self.settings["strategies"][strategy]["params"]
         return any(json.loads(r["params"]) == p for r in self.db.all(
             "SELECT params FROM backtests WHERE passed=1 AND feed='broker' AND strategy=? AND symbol=? AND tf=? AND ts>?",
@@ -324,7 +346,7 @@ class Engine:
             if not fresh:
                 continue
             await self._manage(v, sym, f)
-            if self.running:
+            if self.running and not self.is_fast:
                 await self._signals(v, sym, tf, f, info["regime"])
 
     async def _signals(self, v, sym, tf, f, regime):
@@ -365,6 +387,8 @@ class Engine:
         halt = self.halt(v)
         if halt:
             return halt
+        if s.strategy == "fast":
+            return await self._fast_gate(v, s)
         if s.strength < r["min_strength"]:
             return no(f"قوة الإشارة {s.strength}% أقل من الحد {r['min_strength']}%", f"Strength {s.strength}% is below {r['min_strength']}%")
         if not r["allow_buy" if s.side == "buy" else "allow_sell"]:
@@ -389,6 +413,87 @@ class Engine:
             ev = self.news.blocking(sym, r["news_before_min"], r["news_after_min"])
             if ev:
                 return no(f"خبر اقتصادي قوي قريب: {ev['cur']} {ev['title']}", f"High-impact news nearby: {ev['cur']} {ev['title']}")
+        return None
+
+    # ======================== fast style ========================
+    def _sample(self, sym: str, mid: float, now: int) -> bool:
+        """Keeps one price per second. Returns True when a new second was added."""
+        rec = self._sec.get(sym)
+        if rec is None or now - rec[0] > 20:                       # a hole in the data: start over instead of guessing
+            self._sec[sym] = [now, [mid]]
+            return False
+        if now == rec[0]:
+            return False
+        rec[1].extend([rec[1][-1]] * (now - rec[0] - 1) + [mid])
+        rec[0] = now
+        del rec[1][:-(fast.WARMUP + 200)]
+        return True
+
+    async def _fast(self):
+        v = self.venue
+        if not v or not self.is_fast:
+            return
+        self.paper.check_exits()
+        now, cfg = time.time(), self.settings["fast"]
+        for t in self.db.all("SELECT * FROM trades WHERE venue=? AND status='open' AND strategy='fast' AND open_ts<?", self.vid(v), now - cfg["hold_s"]):
+            if not t["exit_reason"] and v.connected:
+                await self.close_trade(v, t, "time")
+        for sym in self.symbols:
+            tick = v.tick(sym)
+            if not tick or now - tick.ts > 15:
+                self.fast_note[sym] = {"ar": "بانتظار السعر", "en": "Waiting for price"}
+                continue
+            if not self._sample(sym, tick.mid, int(now)):
+                continue
+            prices = self._sec[sym][1]
+            left = fast.WARMUP + 1 - len(prices)
+            if left > 0:
+                self.fast_note[sym] = {"ar": f"يجمع الأسعار، بقي {left // 60}:{left % 60:02d}", "en": f"Collecting prices, {left // 60}:{left % 60:02d} left", "wait": left}
+                continue
+            if not self.running or not v.connected:
+                self.fast_note[sym] = {"ar": "جاهز", "en": "Ready"}
+                continue
+            side = int(fast.signals(np.array(prices), cfg["window_s"], cfg["power"], cfg["follow"])[-1])
+            if not side:
+                self.fast_note[sym] = {"ar": "يراقب، لا توجد حركة كافية", "en": "Watching, no strong move"}
+                continue
+            if now < self._next_fast.get(sym, 0):
+                continue
+            px = tick.ask if side > 0 else tick.bid
+            move = prices[-1] - prices[-1 - cfg["window_s"]]
+            why = [{"ar": f"حركة سريعة {move:+.2f} خلال {cfg['window_s']} ثانية", "en": f"Fast move {move:+.2f} in {cfg['window_s']} s"},
+                   {"ar": "مع اتجاه الحركة" if cfg["follow"] else "عكس الحركة", "en": "With the move" if cfg["follow"] else "Against the move"}]
+            s = Signal(sym, "S1", "fast", "buy" if side > 0 else "sell", 100, px, px * (1 - side * cfg["stop_pct"] / 100),
+                       px * (1 + side * cfg["target_pct"] / 100), 0.0, int(now), why)
+            r = await self.execute(v, s, None, cfg["lot"])
+            if r["ok"]:
+                self._next_fast[sym] = now + cfg["gap_s"]
+                self.fast_note[sym] = {"ar": "فتح صفقة", "en": "Opened a trade"}
+            else:
+                self._next_fast[sym] = now + 2
+                self.fast_note[sym] = {"ar": r["ar"], "en": r["en"]}
+
+    async def _fast_gate(self, v: Broker, s: Signal) -> dict | None:
+        cfg, r, no = self.settings["fast"], self.settings["risk"], lambda ar, en: {"ar": ar, "en": en}
+        if not r["allow_buy" if s.side == "buy" else "allow_sell"]:
+            return no("هذا الاتجاه معطل في الإعدادات", "This direction is disabled")
+        mine = [t for t in self.db.all("SELECT * FROM trades WHERE venue=? AND status IN ('open','sending')", self.vid(v)) if t["symbol"] == s.symbol]
+        if len(mine) >= cfg["max_positions"]:
+            return no("وصل إلى أقصى عدد صفقات معًا", "Maximum simultaneous trades reached")
+        if any(t["side"] != s.side for t in mine):
+            return no("ينتظر إغلاق صفقات الاتجاه الآخر", "Waiting for the other direction to close")
+        spec, t = await v.spec(s.symbol), v.tick(s.symbol)
+        if not spec.tradable or not t or time.time() - t.ts > 15:
+            return no("لا يوجد سعر حديث", "No fresh price")
+        if not spec.round_volume(cfg["lot"]):
+            return no(f"أصغر لوت لهذا الأصل {spec.vol_min:g}", f"The smallest lot here is {spec.vol_min:g}")
+        target = abs(s.tp - s.price)
+        if min(target, abs(s.price - s.sl)) <= spec.min_stop:
+            return no("الهدف أو الوقف أقرب مما يسمح به الوسيط", "Target or stop is closer than the broker allows")
+        if v.is_demo is not True and t.spread > target / 2:
+            return no("السبريد أكبر من نصف الهدف، لا ينفع بمال حقيقي", "Spread is over half the target; refused with real money")
+        if r["news_filter"] and self.news.blocking(s.symbol, r["news_before_min"], r["news_after_min"]):
+            return no("خبر اقتصادي قوي قريب", "High-impact news nearby")
         return None
 
     def halt(self, v: Broker) -> dict | None:
@@ -436,6 +541,18 @@ class Engine:
             day = (a.equity / st["day_equity"] - 1) * 100 if st["day_equity"] > 0 else 0
             week = (a.equity / st["week_equity"] - 1) * 100 if st["week_equity"] > 0 else 0
             gain, hit = a.equity - st["day_equity"], None
+            if self.running and st.get("session_ts") and not st.get("session_equity"):
+                self._set_risk(v, session_equity=a.equity)
+                st = self._risk_state(v)
+            if self.is_fast and self.running and st.get("session_equity"):
+                run, f = a.equity - st["session_equity"], self.settings["fast"]
+                end = ("تحقق هدف الجلسة", "session target reached") if f["session_target"] and run >= f["session_target"] else \
+                    ("بلغت الجلسة أقصى خسارة", "session loss limit reached") if run <= -f["session_loss"] else None
+                if end:
+                    self.set_running(False)
+                    self.event("risk", "risk", f"توقف البوت: {end[0]}", f"Bot stopped: {end[1]}", f"نتيجة الجلسة {run:+.2f}", f"Session result {run:+.2f}")
+                    await self.close_all(v, "session")
+                    continue
             if week <= -r["max_weekly_loss_pct"] and st.get("week_halt") != st["week"]:
                 hit = dict(week_halt=st["week"], why_ar="حد الخسارة الأسبوعي", why_en="weekly loss limit")
                 body = (f"الخسارة {week:.2f}%", f"Loss {week:.2f}%")
@@ -452,7 +569,7 @@ class Engine:
                     await self.close_all(v, "limit")
 
     # ======================== execution ========================
-    async def execute(self, v: Broker, s: Signal, sid: int) -> dict:
+    async def execute(self, v: Broker, s: Signal, sid: int | None, lot: float | None = None) -> dict:
         """Sends exactly one order per signal. The intent is stored BEFORE sending, so a crash cannot duplicate it."""
         async with self._order_lock:
             no = await self.gate(v, s)                                            # state may have changed while waiting
@@ -471,9 +588,17 @@ class Engine:
             uv = await v.unit_value(s.symbol, acc.currency)
             vid = self.vid(v)
             used = self.db.one("SELECT COALESCE(SUM(risk_money),0) x FROM trades WHERE venue=? AND status IN ('open','sending') AND be_done=0", vid)["x"]
+            if lot is not None:                                                  # fast style: the user's own lot
+                vol, cap = spec.round_volume(lot), self.settings["fast"]["session_loss"]
+                lose = vol * (dist + t.spread) * uv
+                if lose + used > cap:
+                    return {"ok": False, "ar": f"خسارة الصفقات المحتملة ({lose + used:.2f}) تتجاوز أقصى خسارة للجلسة ({cap:g}). صغّر اللوت",
+                            "en": f"Possible loss ({lose + used:.2f}) exceeds the session limit ({cap:g}). Use a smaller lot"}
+                if vol * px * uv > acc.equity * 200:
+                    return {"ok": False, "ar": "اللوت كبير جدًا على رصيد الحساب", "en": "The lot is too large for this balance"}
             room = max(0.0, r["max_total_risk_pct"] - 100 * used / acc.equity) if acc.equity > 0 else 0
-            vol = position_size(acc.equity, min(r["risk_pct"], room), px, sl, uv, spec, t.spread, r["max_leverage"],
-                                r["max_lot"] if self.symbols_key == "broker" else 1e9)      # Binance sizes are coins/ounces, not lots
+            vol = vol if lot is not None else position_size(acc.equity, min(r["risk_pct"], room), px, sl, uv, spec, t.spread, r["max_leverage"],
+                                r["max_lot"] if spec.vol_step >= 0.01 and spec.vol_step < 0.1 else 1e9)      # coin markets are not sized in lots
             if vol <= 0:
                 need = spec.vol_min * (dist + t.spread) * uv
                 no = {"ar": f"رأس المال لا يكفي لأصغر حجم بهذه المخاطرة (يلزم المخاطرة بـ {need:.2f} {acc.currency})",
@@ -504,7 +629,8 @@ class Engine:
         self.db.update("trades", tid, status="open", broker_id=pos_id, entry=price, volume=volume, init_volume=volume, open_ts=time.time())
         t = self.db.one("SELECT * FROM trades WHERE id=?", tid)
         self._acc.clear()
-        self.event("info", "open", f"فُتحت صفقة {SIDE_AR[t['side']]} {t['symbol']}", f"Opened {t['side'].upper()} {t['symbol']}",
+        # Fast trades can come every few seconds: they are listed in the app but do not ring the phone.
+        self.event("info", "order" if t["strategy"] == "fast" else "open", f"فُتحت صفقة {SIDE_AR[t['side']]} {t['symbol']}", f"Opened {t['side'].upper()} {t['symbol']}",
                    f"الحجم {volume:g} · السعر {price:g} · الوقف {t['sl']:g} · الهدف {t['tp']:g}",
                    f"Size {volume:g} · price {price:g} · SL {t['sl']:g} · TP {t['tp']:g}", trade=tid)
 
@@ -567,8 +693,10 @@ class Engine:
                        swap=info.swap if info else 0, exit_reason=reason, close_ts=(info.ts if info and info.ts else time.time()), volume=0)
         self._acc.clear()
         money = "غير معروفة، راجع الوسيط" if pnl is None else f"{pnl:+.2f}"
-        self.event("info" if (pnl or 0) >= 0 else "loss", "close", f"أُغلقت صفقة {t['symbol']}: {money}", f"Closed {t['symbol']}: {'unknown, check broker' if pnl is None else money}",
+        self.event("info" if (pnl or 0) >= 0 else "loss", "order" if t["strategy"] == "fast" else "close", f"أُغلقت صفقة {t['symbol']}: {money}", f"Closed {t['symbol']}: {'unknown, check broker' if pnl is None else money}",
                    EXIT_AR.get(reason, reason), reason, trade=t["id"], pnl=pnl)
+        if t["strategy"] == "fast":
+            return                                                                # bounded by the session and daily limits
         rk = self.settings["risk"]
         last = self.db.all("SELECT pnl FROM trades WHERE venue=? AND status='closed' ORDER BY close_ts DESC LIMIT ?", self.vid(v), rk["max_consecutive_losses"])
         if len(last) == rk["max_consecutive_losses"] and all((x["pnl"] or 0) < 0 for x in last) and rk["cooldown_minutes"]:
@@ -580,7 +708,7 @@ class Engine:
         """Break-even, partial close and trailing stop, decided on candle close exactly like the backtest."""
         spec = await v.spec(sym)
         tf, sec = self.settings["timeframe"], TF_SECONDS[self.settings["timeframe"]]
-        for t in self.db.all("SELECT * FROM trades WHERE venue=? AND symbol=? AND status='open'", self.vid(v), sym):
+        for t in self.db.all("SELECT * FROM trades WHERE venue=? AND symbol=? AND status='open' AND strategy!='fast'", self.vid(v), sym):
             tick = v.tick(sym)
             if not tick or time.time() - tick.ts > 60:
                 continue
@@ -644,6 +772,9 @@ class Engine:
         self.db.set("running", on)
         if on:
             self._last_bar.clear()
+            k = self._acc.get(self.vid(self.venue)) if self.venue else None
+            if self.venue:
+                self._set_risk(self.venue, session_equity=k[1].equity if k else None, session_ts=time.time())
             self.event("info", "bot", "تم تشغيل البوت", "Bot started", "تداول تجريبي" if not self.live else "تداول على حسابك", "Paper trading" if not self.live else "Trading your account")
         else:
             self.event("warn", "bot", "تم إيقاف البوت", "Bot stopped", "لن تُفتح صفقات جديدة", "No new trades will be opened")
@@ -692,11 +823,59 @@ class Engine:
                 self.db.insert("proposals", ts=time.time(), key=p["key"], strategy=p["strategy"], ar=p["ar"], en=p["en"], patch=json.dumps(p["patch"]))
                 self.event("info", "proposal", "اقتراح جديد من وحدة التحليل", "New suggestion", p["ar"], p["en"])
 
+    @staticmethod
+    async def _worker(b, args) -> dict:
+        with tempfile.TemporaryDirectory() as d:
+            job, out = Path(d) / "job.npz", Path(d) / "out.json"
+            np.savez(job, t=b.t, o=b.o, h=b.h, l=b.l, c=b.c, v=b.v, args=json.dumps(args))
+            proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "haitham_bot.btworker", str(job), str(out))
+            try:
+                await asyncio.wait_for(proc.wait(), 900)
+            except BaseException:
+                if proc.returncode is None:
+                    proc.kill()
+                raise
+            return json.loads(out.read_text()) if out.exists() else {"error": "worker failed"}
+
+    async def _fast_test(self, bid: int, symbol: str, days: int = 3):
+        """Fast style on the last days of REAL one-second prices, with the spread and lot from the settings."""
+        cfg, rule, feed = self.settings["fast"], self.fast_rule(), self.feed
+        fam = "BTCUSD" if "BTC" in symbol.upper() else "XAUUSD" if any(x in symbol.upper() for x in ("XAU", "GOLD", "PAXG")) else symbol
+        b = await feed.seconds(fam, days * 86400)
+        if len(b) < 20000:
+            raise BrokerError("Not enough one-second data", "بيانات الثواني غير كافية")
+        live = self.broker.tick(symbol) if self.broker else None
+        spread = live.spread if live else feed.spread_of(fam)
+        uv = (await feed.spec(fam)).contract_size
+        px, lot = float(b.c[-1]), cfg["lot"]
+        tgt, stp = px * cfg["target_pct"] / 100, px * cfg["stop_pct"] / 100
+
+        def work():
+            sig = fast.signals(b.c, cfg["window_s"], cfg["power"], cfg["follow"])
+            return fast.simulate(b.o, b.h, b.l, b.c, sig, spread, tgt, stp, cfg["hold_s"], cfg["gap_s"], cfg["max_positions"], 0.05 * spread)
+        res = await asyncio.to_thread(work)
+        cut = len(b) * 0.6
+        early, late = fast.summary(res[res[:, 0] < cut], lot * uv), fast.summary(res[res[:, 0] >= cut], lot * uv)
+        luck = luck_probability(res[:, 3].tolist()) if len(res) >= 30 else None
+        checks = [("trades", len(res) >= 100, "عدد صفقات كافٍ (100+)", "Enough trades (100+)", len(res)),
+                  ("early", early["net"] > 0, "رابح في أول 60% من الفترة", "Profitable in the first 60%", early["net"]),
+                  ("late", late["net"] > 0, "رابح في آخر 40% من الفترة", "Profitable in the last 40%", late["net"]),
+                  ("pf", (late["profit_factor"] or 0) >= 1.1, "عامل الربح 1.1 أو أكثر في آخر الفترة", "Profit factor >= 1.1 in the last part", late["profit_factor"]),
+                  ("luck", luck is not None and luck <= 0.05, "احتمال الصدفة 5% أو أقل", "Chance of luck <= 5%", luck)]
+        money = np.cumsum(res[:, 3]) * lot * uv if len(res) else np.zeros(1)
+        out = {"kind": "fast", "strategy": "fast", "timeframe": "S1", "symbol": symbol, "bars": len(b), "from": int(b.t[0]), "to": int(b.t[-1]),
+               "lot": lot, "spread": spread, "target": tgt, "stop": stp, "target_money": tgt * lot * uv, "stop_money": stp * lot * uv, "all": fast.summary(res, lot * uv),
+               "early": early, "late": late, "params": rule, "equity": [round(float(x), 2) for x in money[::max(1, len(money) // 300)]],
+               "token": fam == "XAUUSD", "verdict": {"passed": all(c[1] for c in checks), "checks": [dict(id=i, ok=bool(o), ar=ar, en=en, value=x) for i, o, ar, en, x in checks]}}
+        self.db.update("backtests", bid, status="done", passed=int(out["verdict"]["passed"]), result=json.dumps(out, ensure_ascii=False), params=json.dumps(rule), symbol=fam)
+
     async def run_backtest(self, bid: int, symbol: str, tf: str, strategy: str, bars_n: int, use_broker: bool):
         src: object = self.broker if use_broker else self.feed
         try:
             if src is None:
                 raise BrokerError("Connect a trading account first", "اربط حساب التداول أولًا")
+            if strategy == "fast":
+                return await self._fast_test(bid, symbol)
             spec, params = await src.spec(symbol), self.settings["strategies"][strategy]["params"]
             b = await src.bars(symbol, tf, bars_n)
             try:
@@ -705,21 +884,19 @@ class Engine:
                 uv = spec.contract_size
             t = src.tick(symbol)
             px = float(b.c[-1]) if len(b) else 0
-            spread = max(t.spread if t else 0, px * 0.0001)                         # at least 1 basis point
+            own = self.feed.spread_of(symbol) if src is self.feed and hasattr(self.feed, "spread_of") else 0
+            spread = own or max(t.spread if t else 0, px * 0.0001)                  # at least 1 basis point
+            lots = spec.vol_step >= 0.01 and spec.vol_step < 0.1
             args = dict(tf=tf, strategy=strategy, params=params, spec=dataclasses.asdict(spec), spread=spread,
-                        slip=self.settings["paper"]["slippage_pct"], risk={**self.settings["risk"], **({} if use_broker else {"max_lot": 1e9})}, manage=self.settings["manage"],
+                        slip=self.settings["paper"]["slippage_pct"], risk={**self.settings["risk"], **({} if lots else {"max_lot": 1e9})}, manage=self.settings["manage"],
                         balance=self.settings["paper"]["start_balance"], uv=uv)
-            with tempfile.TemporaryDirectory() as d:
-                job, out = Path(d) / "job.npz", Path(d) / "out.json"
-                np.savez(job, t=b.t, o=b.o, h=b.h, l=b.l, c=b.c, v=b.v, args=json.dumps(args))
-                proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "haitham_bot.btworker", str(job), str(out))
+            if os.environ.get("HB_EMBEDDED"):                # inside the phone app there are no helper processes
                 try:
-                    await asyncio.wait_for(proc.wait(), 900)
-                except BaseException:
-                    if proc.returncode is None:
-                        proc.kill()
-                    raise
-                res = json.loads(out.read_text()) if out.exists() else {"error": "worker failed"}
+                    res = {"ok": await asyncio.to_thread(full_test, b, tf, strategy, params, spec, spread, args["slip"], args["risk"], args["manage"], args["balance"], uv)}
+                except ValueError as e:
+                    res = {"error": str(e)}
+            else:
+                res = await self._worker(b, args)
             if "error" in res:
                 msg = (f"Only {len(b)} candles available", f"المتاح {len(b)} شمعة فقط، اختر إطارًا أصغر") if res["error"] == "not_enough_data" else (res["error"], res["error"])
                 raise BrokerError(*msg)
@@ -746,7 +923,7 @@ class Engine:
         v, now = self.venue, time.time()
         vid = self.vid(v) if v else self.venue_id
         out = {"ts": now, "running": self.running, "mode": self.settings["mode"], "timeframe": self.settings["timeframe"], "venue": vid,
-               "uptime": int(now - self.started), "engine_ok": now - self.last_step < 30,
+               "uptime": int(now - self.started), "style": self.settings["style"], "engine_ok": now - self.last_step < 30,
                "broker": {"state": "disconnected" if self.broker_state == "connected" and self.broker and not self.broker.connected else self.broker_state,
                           "error": self.broker_error, "name": self.broker.name if self.broker else "", "demo": self.broker.is_demo if self.broker else None,
                           "account": self.broker.account_id if self.broker else "", "label": (self.vault.get("broker") or {}).get("label", "")},
@@ -765,6 +942,8 @@ class Engine:
                 st = self._risk_state(v)
                 out["account"] = {"balance": a.balance, "equity": a.equity, "currency": a.currency, "floating": a.equity - a.balance,
                                   "day_pnl": a.equity - st.get("day_equity", a.equity), "week_pnl": a.equity - st.get("week_equity", a.equity)}
+                if st.get("session_equity"):
+                    out["session"] = {"pnl": a.equity - st["session_equity"], "since": st.get("session_ts")}
                 for t in rows:
                     p = live.get(t["broker_id"])
                     t["profit"] = p.profit if p else None
@@ -773,6 +952,8 @@ class Engine:
         for t in rows:
             t["reasons"] = json.loads(t["reasons"] or "[]")
         out["open"] = rows
+        if self.is_fast:
+            out["fast"] = [{"symbol": x, **self.fast_note.get(x, {"ar": "يبدأ", "en": "Starting"})} for x in self.symbols]
         out["stats"] = self.stats(vid)
         out["market"] = [m for s, m in self.market.items() if s in self.symbols and m["tf"] == self.settings["timeframe"]]
         out["pending"] = self.db.one("SELECT COUNT(*) n FROM signals WHERE status='pending' AND venue=?", self.venue_id)["n"]

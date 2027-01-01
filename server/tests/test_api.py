@@ -15,7 +15,7 @@ from haitham_bot.security import Auth, Vault, ensure_cert, pairing_string
 
 @pytest.fixture
 def ctx(db, tmp_path):
-    db.set("settings", config.merge(config.load({}), {"timeframe": "H1", "symbols": {"binance": ["XAUUSD"]}, "risk": {"news_filter": False}}))
+    db.set("settings", config.merge(config.load({}), {"style": "candles", "timeframe": "H1", "symbols": {"binance": ["XAUUSD"]}, "risk": {"news_filter": False}}))
     e = Engine(db, Vault(db, tmp_path), FakeFeed({"XAUUSD": random_bars(3000, start=2000)}))
     with TestClient(create_app(e, db)) as c:
         tok = c.post("/api/pair", json={"code": Auth(db).new_code(), "device": "phone"}).json()["token"]
@@ -94,6 +94,18 @@ def test_backtest_job_runs_in_worker(ctx):
     assert r["status"] == "done", r
     full = c.get(f"/api/backtests/{bid}").json()
     assert full["walk_forward"]["folds"] and len(full["verdict"]["checks"]) == 6 and full["full"]["equity"]
+
+
+def test_fast_test_job(ctx):
+    c, e, db = ctx
+    bid = c.post("/api/backtests", json={"symbol": "XAUUSD", "timeframe": "M5", "strategy": "fast"}).json()["id"]
+    for _ in range(100):
+        r = c.get("/api/backtests").json()[0]
+        if r["status"] != "running":
+            break
+        time.sleep(.1)
+    full = c.get(f"/api/backtests/{bid}").json()
+    assert full["kind"] == "fast" and full["all"]["trades"] > 5 and len(full["verdict"]["checks"]) == 5
 
 
 def test_revoked_device_loses_access(ctx):

@@ -20,8 +20,8 @@ async def main():
     with tempfile.TemporaryDirectory() as d:
         db = DB(Path(d) / "x.db")
         bars = random_bars(1500, seed=4, start=2000, vol=.0015)
-        db.set("settings", config.merge(config.load({}), {"timeframe": "H1", "symbols": {"binance": [SYM, "BTCUSDT"]}, "risk": {"news_filter": False}}))
-        feed = FakeFeed({SYM: bars, "BTCUSDT": random_bars(1500, seed=9, start=50000)})
+        db.set("settings", config.merge(config.load({}), {"style": "candles", "timeframe": "H1", "symbols": {"binance": [SYM, "BTCUSD"]}, "risk": {"news_filter": False}}))
+        feed = FakeFeed({SYM: bars, "BTCUSD": random_bars(1500, seed=9, start=50000)})
         e = Engine(db, Vault(db, Path(d)), feed)
         e.running = True
         px = float(bars.c[-1])
@@ -43,7 +43,14 @@ async def main():
         b = random_bars(8000, seed=2, tf="H4", start=2000)
         rep = backtest.full_test(b, "H4", "breakout", params_for("breakout"), Spec(SYM, contract_size=100), .25, .002, e.settings["risk"], e.settings["manage"], 10000)
         rep["tests_on_symbol"] = 9
-        out = dict(state=await e.state(), settings=e.settings, schema={**config.schema(), "brokers": BROKERS},
+        e.settings["style"] = "fast"
+        bid = db.insert("backtests", ts=time.time(), status="running", symbol=SYM, strategy="fast")
+        e.settings["fast"].update(target_pct=.05, stop_pct=.05, window_s=10)
+        await e._fast_test(bid, SYM)
+        e.settings["fast"] = dict(config.DEFAULTS["fast"])
+        e.set_running(True); await e._fast(); await e._limits()
+        fr = json.loads(db.one("SELECT result FROM backtests WHERE id=?", bid)["result"])
+        out = dict(fast_report=fr, state=await e.state(), settings=e.settings, schema={**config.schema(), "brokers": BROKERS},
                    trades=load("SELECT * FROM trades WHERE status='closed' ORDER BY id DESC"), signals=load("SELECT * FROM signals ORDER BY id DESC LIMIT 4"),
                    candles=[[int(bars.t[i]), *(float(x[i]) for x in (bars.o, bars.h, bars.l, bars.c))] for i in range(1410, 1500)], report=rep)
         p = ROOT / "android/app/src/test/resources/fixtures.json"

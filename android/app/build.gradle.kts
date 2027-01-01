@@ -3,6 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("io.github.takahirom.roborazzi")
+    id("com.chaquo.python")
 }
 
 val keystore = System.getenv("HB_KEYSTORE")?.takeIf { it.isNotBlank() && file(it).exists() }
@@ -16,6 +17,9 @@ android {
         targetSdk = 35
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionName = "1.0.$versionCode"
+        // The trading engine is Python and runs inside the app. Phones are arm64; x86_64 is added only for the CI emulator.
+        ndk { abiFilters += (System.getenv("HB_ABI") ?: "arm64-v8a").split(",") }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("ar", "en")
     }
     signingConfigs {
@@ -41,6 +45,23 @@ android {
     lint { abortOnError = true; checkReleaseBuilds = true; disable += setOf("MissingTranslation", "ObsoleteLintCustomCheck") }
 }
 
+chaquopy {
+    defaultConfig {
+        version = "3.12"
+        buildPython(System.getenv("HB_PYTHON") ?: "python3.12")
+        pip {
+            options("--no-deps", "--find-links", file("../wheels").absolutePath)
+            install("-r", file("../requirements-app.txt").absolutePath)
+        }
+    }
+    sourceSets {
+        getByName("main") {
+            srcDir("../../server")
+            include("haitham_bot/**", "psutil.py", "rapidfuzz.py")
+        }
+    }
+}
+
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.material3:material3")
@@ -59,5 +80,7 @@ dependencies {
     testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.32.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

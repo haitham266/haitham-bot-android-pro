@@ -72,6 +72,10 @@ class Vault(ctx: Context) {
 
     fun clear() = prefs.edit().remove("server").remove("lastEvent").apply()
 
+    /** True when the trading engine runs on this phone instead of a server. */
+    var local: Boolean
+        get() = prefs.getBoolean("local", false)
+        set(v) = prefs.edit().putBoolean("local", v).apply()
     var arabic: Boolean
         get() = prefs.getBoolean("ar", true)
         set(v) = prefs.edit().putBoolean("ar", v).apply()
