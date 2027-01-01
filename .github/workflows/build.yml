@@ -1,0 +1,68 @@
+name: build
+on:
+  push: {branches: [main, build-v1]}
+  pull_request:
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip, cache-dependency-path: server/requirements*.txt}
+      - run: pip install -r server/requirements-dev.txt
+      - run: python -m pytest -q
+        working-directory: server
+      - name: Build and start the container with the production limits
+        run: |
+          cd deploy
+          printf 'HB_PUBLIC_HOST=127.0.0.1\nHB_PUBLIC_PORT=9555\nHB_TZ_OFFSET=3\n' > .env
+          docker compose -p hb up -d --build
+          for i in $(seq 30); do [ "$(docker inspect -f '{{.State.Health.Status}}' haitham-bot)" = healthy ] && break; sleep 3; done
+          docker inspect -f '{{.State.Health.Status}}' haitham-bot | grep healthy
+      - name: Live prices, paper account and backtest against the running container
+        run: python tools/live_check.py | tee live-check.txt
+      - if: always()
+        run: docker logs haitham-bot 2>&1 | tail -40
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: live-check, path: live-check.txt}
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "17"}
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Own signing key (optional)
+        env: {KEY: "${{ secrets.HB_KEYSTORE_B64 }}"}
+        run: |
+          if [ -n "$KEY" ]; then echo "$KEY" | base64 -d > $RUNNER_TEMP/hb.jks; echo "HB_KEYSTORE=$RUNNER_TEMP/hb.jks" >> $GITHUB_ENV; fi
+      - name: Tests, lint and APK
+        working-directory: android
+        env: {HB_KEYSTORE_PASSWORD: "${{ secrets.HB_KEYSTORE_PASSWORD }}"}
+        run: ./gradlew --no-daemon --stacktrace :app:recordRoborazziDebug :app:lintRelease :app:assembleRelease
+      - run: cp android/app/build/outputs/apk/release/app-release.apk haitham-bot.apk
+      - uses: actions/upload-artifact@v4
+        with: {name: haitham-bot-apk, path: haitham-bot.apk}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-reports
+          path: |
+            android/app/build/screens
+            android/app/build/reports
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [server, android]
+    runs-on: ubuntu-latest
+    permissions: {contents: write}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: haitham-bot-apk}
+      - name: Publish the APK at a fixed link
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: gh release create "v1.0.${{ github.run_number }}" haitham-bot.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "Haitham Bot 1.0.${{ github.run_number }}" --notes "APK + server build that passed all tests."
